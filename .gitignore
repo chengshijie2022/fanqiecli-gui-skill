@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.pyo
+fq_cache/
+*.log
+.idea/
+.vscode/
