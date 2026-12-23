@@ -21,7 +21,8 @@ fanqiecli-gui/
 │   └── launch-gui.ps1           # 一键启动：优先 exe，回退源码
 ├── assets/
 │   ├── fanqiecli_gui.exe        # 预打包独立程序（免 Python，Windows AMD64）
-│   └── fanqiecli_gui.py         # GUI 源码（可改可二次打包）
+│   ├── fanqiecli_gui.py         # GUI 源码（可改可二次打包）
+│   └── nebula.jpg               # 深空星云背景（暗色主题资源）
 └── references/
     ├── cli-usage.md             # CLI 命令速查与脚本化用法
     ├── gui-usage.md             # GUI 界面操作说明
@@ -63,6 +64,7 @@ fanqie --version
 - **点击直显**：点选书籍即右侧自动加载详情与目录；目录分页（每页 100 章），选中章节可试读。
 - **下载**：整本下载，固定最大并发 24，TXT 自动按书名命名，缓存续传。
 - **无窗口运行**：exe 为 windowed 打包，stdout/stderr 自动兜底；详情/目录/正文/下载触发的 CLI 子进程均以 `CREATE_NO_WINDOW` 隐藏启动，后台服务 + 浏览器界面，不产生任何控制台黑框。
+- **深空暗色主题**：创生之柱风格星云背景铺满窗口，上覆深色蒙版；卡片、输入框、表格、Markdown、正文与日志终端统一暗色适配；背景图缺失时回退深空渐变。
 
 ## 边界与约定
 

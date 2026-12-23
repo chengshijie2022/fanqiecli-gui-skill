@@ -17,7 +17,8 @@ fanqiecli-gui/
 │   └── launch-gui.ps1       # 一键启动：优先 exe，回退源码
 ├── assets/
 │   ├── fanqiecli_gui.exe    # 预打包 windowed 独立程序（免 Python）
-│   └── fanqiecli_gui.py     # GUI 源码（可改、可二次打包）
+│   ├── fanqiecli_gui.py     # GUI 源码（可改、可二次打包）
+│   └── nebula.jpg           # 深空星云背景（PyInstaller datas 打入 assets/）
 └── references/
     ├── cli-usage.md          # CLI 命令速查与字段说明
     ├── gui-usage.md         # GUI 界面操作说明
@@ -87,7 +88,7 @@ fanqiecli-gui/
 ## 7. 重新打包
 
 1. 改 `assets/fanqiecli_gui.py`；
-2. 清理残留进程后用 PyInstaller 重打包（onefile + windowed，收集 flet/flet_web/fastapi/uvicorn/starlette）；
+2. 清理残留进程后用 PyInstaller 重打包（onefile + windowed，收集 flet/flet_web/fastapi/uvicorn/starlette；`--add-data "assets/nebula.jpg;assets"` 把星云背景打入临时目录，冻结态从 `sys._MEIPASS/assets/nebula.jpg` 读取，缺失回退渐变）；
 3. 产物覆盖 `assets/fanqiecli_gui.exe`；
 4. 同步源码与 exe 到各安装副本，校验哈希一致，重建分发包。
 

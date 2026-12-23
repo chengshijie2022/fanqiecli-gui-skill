@@ -1,7 +1,7 @@
 {
   "name": "fanqiecli-gui",
-  "version": "2.1.0",
-  "description": "番茄小说 CLI + 本地 Flet 图形界面一体化技能",
+  "version": "2.2.0",
+  "description": "番茄小说 CLI + 本地 Flet 图形界面一体化技能（深空星空暗色主题）",
   "entrypoint": "assets/fanqiecli_gui.py",
   "bundle": "assets/fanqiecli_gui.exe",
   "runtime": {

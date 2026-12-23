@@ -29,6 +29,7 @@ import os
 import sys
 import json
 import re
+import base64
 import shutil
 import subprocess
 import threading
@@ -56,27 +57,48 @@ import flet as ft  # noqa: E402
 # 1. 版本 / 设计令牌 / 运行常量
 # ===========================================================================
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
-# 配色（设计令牌：单一出处，界面各处只引用，不散落硬编码）
+# 配色（深空玻璃拟态，设计令牌：单一出处，界面各处只引用，不散落硬编码）
 C = {
-    "bg": "#F3F4F9",
-    "card": "#FFFFFF",
-    "border": "#E7E9F2",
-    "text": "#1E2330",
-    "text2": "#5B6270",
-    "text3": "#9AA1B1",
-    "brand": "#4F46E5",
-    "brand2": "#7C3AED",
-    "brand_soft": "#EEF0FE",
-    "ok": "#16A34A",
-    "warn": "#F59E0B",
-    "bad": "#EF4444",
-    "chip_bg": "#F1F2F9",
-    "row_sel": "#EEF1FF",
-    "terminal": "#171A21",
-    "terminal_text": "#D4D4D4",
+    "bg": "#070B1A",            # 深空底色
+    "card": "#121A33CC",        # 半透明深蓝玻璃
+    "card_solid": "#121A33",
+    "border": "#33406B",
+    "field": "#16203C",
+    "text": "#E8ECF8",
+    "text2": "#B7C0D8",
+    "text3": "#7E89A8",
+    "brand": "#6EA8FF",         # 星空青蓝
+    "brand2": "#A78BFF",
+    "brand_soft": "#243056",
+    "ok": "#34D399",
+    "warn": "#FBBF24",
+    "bad": "#F87171",
+    "chip_bg": "#1D2745",
+    "row_sel": "#24335C",
+    "terminal": "#0B0F1E",
+    "terminal_text": "#C9D4EE",
 }
+
+# 背景星云图打包路径（PyInstaller onefile 下从 _MEIPASS 读取）
+NEBULA_RESOURCE = "assets/nebula.jpg"
+
+
+def _resource_path(name: str) -> Path:
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return Path(base) / name
+    return Path(__file__).parent / name
+
+
+def _nebula_base64() -> str | None:
+    """读取打包的星云背景图，返回 base64；缺失时返回 None（回退纯色渐变）。"""
+    try:
+        data = _resource_path(NEBULA_RESOURCE).read_bytes()
+        return base64.b64encode(data).decode("ascii")
+    except Exception:
+        return None
 
 RADIUS = {"card": 14, "control": 10, "pill": 20}
 
@@ -442,14 +464,14 @@ def _score_chip(score: float) -> ft.Container:
     if score <= 0:
         return _pill("—", fg=C["text3"])
     if score >= 9.5:
-        return _pill(f"{score:.1f}", fg="#B45309", bg="#FEF3C2", weight=ft.FontWeight.W_700)
+        return _pill(f"{score:.1f}", fg=C["warn"], bg="#3A2E12", weight=ft.FontWeight.W_700)
     if score >= 8.0:
         return _pill(f"{score:.1f}", fg=C["brand"], bg=C["brand_soft"], weight=ft.FontWeight.W_600)
     return _pill(f"{score:.1f}", fg=C["text2"])
 
 
 def _card(content: ft.Control, padding: int = 14, expand: bool = False) -> ft.Container:
-    """白色卡片：描边 + 柔和投影。"""
+    """深空玻璃卡片：半透明底 + 细描边 + 柔和投影。"""
     return ft.Container(
         content=content,
         bgcolor=C["card"],
@@ -458,7 +480,7 @@ def _card(content: ft.Control, padding: int = 14, expand: bool = False) -> ft.Co
         padding=padding,
         expand=expand,
         shadow=ft.BoxShadow(
-            spread_radius=0, blur_radius=18, offset=ft.Offset(0, 4), color="#1A1B3D14"
+            spread_radius=0, blur_radius=20, offset=ft.Offset(0, 6), color="#00000066"
         ),
     )
 
@@ -501,7 +523,7 @@ def main(page: ft.Page):
     page.padding = 20
     page.spacing = 14
     page.bgcolor = C["bg"]
-    page.theme_mode = ft.ThemeMode.LIGHT
+    page.theme_mode = ft.ThemeMode.DARK
     page.theme = ft.Theme(color_scheme_seed=C["brand"], font_family="Microsoft YaHei")
 
     cli_path = resolve_cli()
@@ -563,14 +585,15 @@ def main(page: ft.Page):
     keyword = ft.TextField(
         label="书名 / 作者 / 标签关键词，多词空格分隔",
         expand=True, height=44,
-        filled=True, fill_color="#F6F7FB",
+        filled=True, fill_color=C["field"],
         border=ft.InputBorder.OUTLINE, border_radius=RADIUS["control"],
-        border_color=C["border"], content_padding=ft.padding.symmetric(horizontal=14),
+        border_color=C["border"], color=C["text"],
+        content_padding=ft.padding.symmetric(horizontal=14),
         on_submit=lambda e: do_search(None),
     )
     sort_dropdown = ft.Dropdown(
         label="排序", width=132, value="相关度优先",
-        filled=True, fill_color="#F6F7FB", border_radius=RADIUS["control"],
+        filled=True, fill_color=C["field"], border_radius=RADIUS["control"],
         content_padding=ft.padding.symmetric(horizontal=12),
         options=[
             ft.dropdown.Option("相关度优先"),
@@ -584,7 +607,7 @@ def main(page: ft.Page):
     )
     category_dropdown = ft.Dropdown(
         label="标签", width=150, value="全部分类",
-        filled=True, fill_color="#F6F7FB", border_radius=RADIUS["control"],
+        filled=True, fill_color=C["field"], border_radius=RADIUS["control"],
         content_padding=ft.padding.symmetric(horizontal=12),
         options=[ft.dropdown.Option("全部分类")],
         on_change=lambda e: render_books(),
@@ -609,7 +632,7 @@ def main(page: ft.Page):
         rows=[],
         expand=True,
         column_spacing=18,
-        heading_row_color="#F6F7FB",
+        heading_row_color=C["field"],
         heading_row_height=40,
         data_row_min_height=54,
         heading_text_style=ft.TextStyle(size=12, color=C["text2"], weight=ft.FontWeight.W_600),
@@ -626,14 +649,22 @@ def main(page: ft.Page):
 
     history_row = ft.Row(controls=[], wrap=True, spacing=8)
 
-    info_md = ft.Markdown("", selectable=True, expand=True)
+    info_md = ft.Markdown(
+        "", selectable=True, expand=True,
+        md_style_sheet=ft.MarkdownStyleSheet(
+            p_text_style=ft.TextStyle(color=C["text2"], size=14),
+            h2_text_style=ft.TextStyle(color=C["text"], size=18, weight=ft.FontWeight.W_700),
+            h3_text_style=ft.TextStyle(color=C["brand"], size=14, weight=ft.FontWeight.W_600),
+            strong_text_style=ft.TextStyle(color=C["text"]),
+        ),
+    )
     meta_chips = ft.Row(controls=[], wrap=True, spacing=8)
     chapter_table = ft.DataTable(
         columns=[ft.DataColumn(ft.Text("#")), ft.DataColumn(ft.Text("章节"))],
         rows=[],
         expand=True,
         column_spacing=18,
-        heading_row_color="#F6F7FB",
+        heading_row_color=C["field"],
         heading_row_height=40,
         heading_text_style=ft.TextStyle(size=12, color=C["text2"], weight=ft.FontWeight.W_600),
         data_text_style=ft.TextStyle(size=13, color=C["text"]),
@@ -667,8 +698,8 @@ def main(page: ft.Page):
     def set_status(text: str, tone: str = "neutral"):
         palette = {"neutral": (C["text2"], C["chip_bg"]),
                    "busy": (C["brand"], C["brand_soft"]),
-                   "ok": (C["ok"], "#DCFCE7"),
-                   "bad": (C["bad"], "#FEE2E2")}
+                   "ok": (C["ok"], "#123A2E"),
+                   "bad": (C["bad"], "#3A1D24")}
         fg, bg = palette.get(tone, palette["neutral"])
         status_pill.content.value = text
         status_pill.content.color = fg
@@ -722,12 +753,15 @@ def main(page: ft.Page):
         # 书名旁只展示强命中来源，简介/角色等弱信号不在列表里打标
         show_reasons = [r for r in reasons if r in _STRONG_REASONS][:2]
 
-        name_cell = ft.Row(
-            controls=[
-                ft.Text(name, width=172, weight=ft.FontWeight.W_600, color=C["text"]),
-                *[ _pill(r, fg=C["brand"], bg=C["brand_soft"], size=10) for r in show_reasons],
-            ],
-            spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        name_cell = ft.GestureDetector(
+            content=ft.Row(
+                controls=[
+                    ft.Text(name, width=172, weight=ft.FontWeight.W_600, color=C["text"]),
+                    *[ _pill(r, fg=C["brand"], bg=C["brand_soft"], size=10) for r in show_reasons],
+                ],
+                spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            on_tap=lambda _e, bb=b: open_book(bb),
         )
 
         def on_check(e, b_id=bid):
@@ -772,12 +806,16 @@ def main(page: ft.Page):
             for kw in state["history"]:
                 history_row.controls.append(
                     ft.TextButton(
-                        kw, bgcolor=C["brand_soft"], color=C["brand"],
-                        height=30, on_click=lambda e, k=kw: (setattr(keyword, "value", k), do_search(None)),
+                        kw, height=30, on_click=lambda e, k=kw: (setattr(keyword, "value", k), do_search(None)),
+                        style=ft.ButtonStyle(
+                            bgcolor=C["brand_soft"], color=C["brand"],
+                            shape=ft.RoundedRectangleBorder(radius=RADIUS["pill"]),
+                        ),
                     )
                 )
             history_row.controls.append(
                 ft.TextButton("清空", height=30,
+                              style=ft.ButtonStyle(color=C["text3"]),
                               on_click=lambda e: (state["history"].clear(), save_history(), render_history(), page.update()))
             )
         page.update()
@@ -1202,8 +1240,31 @@ def main(page: ft.Page):
     chapters_body.content = _empty_state(ft.Icons.MENU_BOOK, "暂无章节目录",
                                          "从左侧选择一本书后自动加载目录")
 
-    page.add(brand_header, search_card, ft.Row(controls=[history_row], wrap=True, spacing=8),
-             body, download_panel)
+    # 背景层：创生之柱风格星云图铺满，上覆半透明深色蒙版保证可读性
+    nebula_b64 = _nebula_base64()
+    if nebula_b64:
+        bg_layer = ft.Image(
+            src_base64=nebula_b64, fit=ft.ImageFit.COVER, expand=True,
+            opacity=0.92, exclude_from_semantics=True,
+        )
+    else:
+        bg_layer = ft.Container(
+            expand=True,
+            gradient=ft.LinearGradient(
+                begin=ft.alignment.top_left, end=ft.alignment.bottom_right,
+                colors=["#0B1026", "#160F2E", "#070B1A"],
+            ),
+        )
+    overlay_layer = ft.Container(expand=True, bgcolor="#070B1AB0")
+
+    foreground = ft.Column(
+        controls=[brand_header, search_card,
+                  ft.Row(controls=[history_row], wrap=True, spacing=8),
+                  body, download_panel],
+        spacing=14, expand=True,
+    )
+
+    page.add(ft.Stack([bg_layer, overlay_layer, foreground], expand=True))
 
     if not cli_path:
         page.open(ft.SnackBar(ft.Text("未找到 fanqie，请先安装 CLI。")))

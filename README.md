@@ -1,6 +1,6 @@
 # fanqiecli-gui Skill 安装说明
 
-自包含技能：一键安装 `fanqie` CLI 并启动本地小说 GUI（真实搜索 / 相关度排序 / 全部分类标签检索与过滤 / 搜索历史 / 勾选下载 / 详情目录试读 / 整本并发下载 TXT）；windowed 打包，主程序与 CLI 子进程均不弹控制台黑框。
+自包含技能：一键安装 `fanqie` CLI 并启动本地小说 GUI（真实搜索 / 相关度排序 / 全部分类标签检索与过滤 / 搜索历史 / 勾选下载 / 详情目录试读 / 整本并发下载 TXT）；深空星空暗色主题；windowed 打包，主程序与 CLI 子进程均不弹控制台黑框。
 
 ## 包内容
 
@@ -16,7 +16,8 @@ fanqiecli-gui/
 │   └── launch-gui.ps1           # 一键启动 GUI（优先 exe，回退源码）
 ├── assets/
 │   ├── fanqiecli_gui.exe        # 预打包独立程序（Windows AMD64，免 Python）
-│   └── fanqiecli_gui.py         # GUI 源码
+│   ├── fanqiecli_gui.py         # GUI 源码
+│   └── nebula.jpg               # 创生之柱风格深空星云背景（暗色主题）
 └── references/
     ├── cli-usage.md             # CLI 命令速查
     ├── gui-usage.md             # GUI 操作说明
@@ -52,6 +53,7 @@ pwsh scripts/launch-gui.ps1
 
 ```powershell
 python -m PyInstaller --noconfirm --clean --windowed --onefile --name fanqiecli_gui `
+  --add-data "assets/nebula.jpg;assets" `
   --collect-all flet --collect-all flet_web --collect-all fastapi --collect-all uvicorn `
   --collect-all starlette --hidden-import uvicorn.logging `
   --hidden-import uvicorn.protocols.http.h11_impl `
