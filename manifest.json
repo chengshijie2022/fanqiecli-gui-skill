@@ -1,0 +1,30 @@
+{
+  "name": "fanqiecli-gui",
+  "version": "2.1.0",
+  "description": "番茄小说 CLI + 本地 Flet 图形界面一体化技能",
+  "entrypoint": "assets/fanqiecli_gui.py",
+  "bundle": "assets/fanqiecli_gui.exe",
+  "runtime": {
+    "python": ">=3.10",
+    "flet": "0.27.6"
+  },
+  "cli": {
+    "binary": "fanqie",
+    "min_version": "1.3.2",
+    "recommended_version": "1.3.2",
+    "install_script": "scripts/install-cli.ps1"
+  },
+  "packager": {
+    "tool": "PyInstaller",
+    "version": "6.22.3",
+    "mode": "onefile",
+    "windowed": true,
+    "spec": "fanqiecli_gui.spec"
+  },
+  "layout": [
+    "assets",
+    "scripts",
+    "references"
+  ],
+  "updated_at": "2026-12-23"
+}

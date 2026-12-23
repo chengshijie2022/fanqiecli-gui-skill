@@ -7,6 +7,16 @@ $BaseUrl = if ($env:FANQIE_BASE_URL) { $env:FANQIE_BASE_URL } else { "https://ap
 $InstallDir = if ($env:FANQIE_INSTALL_DIR) { $env:FANQIE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "fanqie\bin" }
 $TargetPath = Join-Path $InstallDir "fanqie.exe"
 
+# CLI 推荐版本优先读取根目录 manifest.json，缺省回退到 1.3.2
+$CliVersion = "1.3.2"
+$ManifestPath = Join-Path $PSScriptRoot "..\manifest.json"
+if (Test-Path -LiteralPath $ManifestPath) {
+    try {
+        $Manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
+        if ($Manifest.cli.recommended_version) { $CliVersion = [string]$Manifest.cli.recommended_version }
+    } catch { }
+}
+
 # 1) 已存在则自检
 $existing = $null
 if (Test-Path -LiteralPath $TargetPath) { $existing = $TargetPath }
@@ -37,7 +47,7 @@ Write-Host "-> 正在下载: $DownloadUrl"
 New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
 $Backup = $null
 try {
-    $BinaryUrl = if ($env:FANQIE_BASE_URL) { $DownloadUrl } else { "${DownloadUrl}?v=1.3.2" }
+    $BinaryUrl = if ($env:FANQIE_BASE_URL) { $DownloadUrl } else { "${DownloadUrl}?v=$CliVersion" }
     Invoke-WebRequest -Uri $BinaryUrl -OutFile $TmpBin -UseBasicParsing
     Invoke-WebRequest -Uri "$DownloadUrl.sha256" -OutFile $TmpSha -UseBasicParsing
 

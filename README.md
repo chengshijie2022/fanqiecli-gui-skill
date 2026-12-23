@@ -7,6 +7,8 @@
 ```
 fanqiecli-gui/
 ├── SKILL.md                     # 技能入口（触发词与工作流）
+├── manifest.json                # 版本 / 运行时 / CLI / 打包器清单
+├── CHANGELOG.md                 # 版本变更记录
 ├── requirements.txt             # 源码模式 Python 依赖
 ├── scripts/
 │   ├── install-cli.ps1          # CLI 安装 / 自检（SHA256 校验、写 PATH）
@@ -17,7 +19,8 @@ fanqiecli-gui/
 │   └── fanqiecli_gui.py         # GUI 源码
 └── references/
     ├── cli-usage.md             # CLI 命令速查
-    └── gui-usage.md             # GUI 操作说明
+    ├── gui-usage.md             # GUI 操作说明
+    └── architecture.md         # 分层架构与扩展点
 ```
 
 ## 安装方式

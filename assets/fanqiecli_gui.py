@@ -1,8 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-fanqiecli GUI —— 番茄小说 CLI 图形界面（Flet 版）v2.0
+fanqiecli GUI —— 番茄小说 CLI 图形界面（Flet 版）v2.1
 =====================================================
-基于本机已安装的 `fanqie` 单文件二进制，用 Flet 封装：
+
+代码分层（自下而上，表现层不反向依赖领域实现）：
+  1. 版本 / 设计令牌 / 运行常量
+  2. 领域模型：书籍字段解析、标签体系、分词、相关性打分（纯函数，不依赖 Flet）
+  3. 基础设施：FanqieCLI 子进程封装（隐藏窗口、JSON 容错、流式下载）
+  4. 表现层：Flet 控件、状态管理、后台线程动作、布局组装
 
 搜索体系（智能搜索）
   - 关键词智能分词：空格 / 顿号 / 逗号 / 斜杠等分隔，自动去重、归一化
@@ -47,15 +52,33 @@ if getattr(sys, "stderr", None) is None or not hasattr(sys.stderr, "write"):
 
 import flet as ft  # noqa: E402
 
-# ---------------------------------------------------------------------------
-# 1. 常量与 CLI 调用封装
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# 1. 版本 / 设计令牌 / 运行常量
+# ===========================================================================
 
-CANDIDATE_BINS = [
-    os.path.join(os.environ.get("LOCALAPPDATA", ""), "fanqie", "bin", "fanqie.exe"),
-    os.path.expanduser("~/.local/bin/fanqie"),
-    shutil.which("fanqie") or "",
-]
+APP_VERSION = "2.1.0"
+
+# 配色（设计令牌：单一出处，界面各处只引用，不散落硬编码）
+C = {
+    "bg": "#F3F4F9",
+    "card": "#FFFFFF",
+    "border": "#E7E9F2",
+    "text": "#1E2330",
+    "text2": "#5B6270",
+    "text3": "#9AA1B1",
+    "brand": "#4F46E5",
+    "brand2": "#7C3AED",
+    "brand_soft": "#EEF0FE",
+    "ok": "#16A34A",
+    "warn": "#F59E0B",
+    "bad": "#EF4444",
+    "chip_bg": "#F1F2F9",
+    "row_sel": "#EEF1FF",
+    "terminal": "#171A21",
+    "terminal_text": "#D4D4D4",
+}
+
+RADIUS = {"card": 14, "control": 10, "pill": 20}
 
 SEARCH_PAGE_CAP = 50     # 结果拉取页数上限；CLI 在无更多结果时自动停止
 SEARCH_WORKERS = 8       # 搜索翻页内部并发
@@ -64,6 +87,12 @@ BOOK_PAGE_SIZE = 10      # 搜索结果每页条数
 CHAP_PAGE_SIZE = 100     # 目录每页条数
 HISTORY_MAX = 10         # 本地搜索历史条数
 
+CANDIDATE_BINS = [
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), "fanqie", "bin", "fanqie.exe"),
+    os.path.expanduser("~/.local/bin/fanqie"),
+    shutil.which("fanqie") or "",
+]
+
 
 def resolve_cli() -> str:
     for p in CANDIDATE_BINS:
@@ -71,6 +100,10 @@ def resolve_cli() -> str:
             return p
     return shutil.which("fanqie") or ""
 
+
+# ===========================================================================
+# 2. 领域模型：书籍字段解析、标签体系、分词、相关性打分（纯函数）
+# ===========================================================================
 
 def _to_int(s):
     s = str(s or "").strip()
@@ -192,25 +225,6 @@ def fmt_read(n: int) -> str:
     return str(n)
 
 
-# Windows 下隐藏子进程控制台：父程序为 windowed 时，子进程默认会另弹黑框，
-# 必须用 CREATE_NO_WINDOW + 隐藏窗口 STARTUPINFO 双重抑制。
-if os.name == "nt":
-    _CREATE_NO_WINDOW = 0x08000000
-    _HIDE_STARTUPINFO = subprocess.STARTUPINFO()
-    _HIDE_STARTUPINFO.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    _HIDE_STARTUPINFO.wShowWindow = 0  # SW_HIDE
-
-
-def _proc_kwargs() -> dict:
-    if os.name == "nt":
-        return {"creationflags": _CREATE_NO_WINDOW, "startupinfo": _HIDE_STARTUPINFO}
-    return {}
-
-
-# ---------------------------------------------------------------------------
-# 2. 智能搜索：分词 / 相关性打分 / 过滤排序
-# ---------------------------------------------------------------------------
-
 _TOKEN_SPLIT = re.compile(r"[\s,，、;；/|·:：]+")
 _STOPWORDS = {"作者", "小说", "书", "的", "全集", "最新", "全文", "阅读", "下载", "txt"}
 _STRONG_REASONS = {"书名精确", "书名", "作者", "标签"}
@@ -226,10 +240,6 @@ def tokenize(query: str) -> list[str]:
             seen.add(t)
             tokens.append(t)
     return tokens
-
-
-def _hit(text: str, token: str) -> bool:
-    return token in (text or "").lower()
 
 
 def relevance(b: dict, tokens: list[str]) -> tuple[float, list[str]]:
@@ -297,6 +307,25 @@ def relevance(b: dict, tokens: list[str]) -> tuple[float, list[str]]:
         score *= 0.4
 
     return round(score, 2), reasons
+
+
+# ===========================================================================
+# 3. 基础设施：FanqieCLI 子进程封装
+# ===========================================================================
+
+# Windows 下隐藏子进程控制台：父程序为 windowed 时，子进程默认会另弹黑框，
+# 必须用 CREATE_NO_WINDOW + 隐藏窗口 STARTUPINFO 双重抑制。
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+    _HIDE_STARTUPINFO = subprocess.STARTUPINFO()
+    _HIDE_STARTUPINFO.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    _HIDE_STARTUPINFO.wShowWindow = 0  # SW_HIDE
+
+
+def _proc_kwargs() -> dict:
+    if os.name == "nt":
+        return {"creationflags": _CREATE_NO_WINDOW, "startupinfo": _HIDE_STARTUPINFO}
+    return {}
 
 
 class FanqieCLI:
@@ -392,16 +421,88 @@ class FanqieCLI:
             return False, f"下载异常：{e}"
 
 
-# ---------------------------------------------------------------------------
-# 3. Flet 界面
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# 4. 表现层：控件构造器、状态管理、动作与布局
+# ===========================================================================
+
+# ---- 4.1 通用控件构造器（复用样式，避免各处重复写令牌） ----
+
+def _pill(label: str, fg: str = None, bg: str = None, size: int = 11,
+          weight: ft.FontWeight = ft.FontWeight.W_500) -> ft.Container:
+    """圆角小标签（分类 / 命中来源 / 元信息）。"""
+    return ft.Container(
+        content=ft.Text(label, size=size, color=fg or C["text2"], weight=weight),
+        bgcolor=bg or C["chip_bg"],
+        border_radius=RADIUS["pill"],
+        padding=ft.padding.symmetric(horizontal=10, vertical=4),
+    )
+
+
+def _score_chip(score: float) -> ft.Container:
+    if score <= 0:
+        return _pill("—", fg=C["text3"])
+    if score >= 9.5:
+        return _pill(f"{score:.1f}", fg="#B45309", bg="#FEF3C2", weight=ft.FontWeight.W_700)
+    if score >= 8.0:
+        return _pill(f"{score:.1f}", fg=C["brand"], bg=C["brand_soft"], weight=ft.FontWeight.W_600)
+    return _pill(f"{score:.1f}", fg=C["text2"])
+
+
+def _card(content: ft.Control, padding: int = 14, expand: bool = False) -> ft.Container:
+    """白色卡片：描边 + 柔和投影。"""
+    return ft.Container(
+        content=content,
+        bgcolor=C["card"],
+        border=ft.border.all(1, C["border"]),
+        border_radius=RADIUS["card"],
+        padding=padding,
+        expand=expand,
+        shadow=ft.BoxShadow(
+            spread_radius=0, blur_radius=18, offset=ft.Offset(0, 4), color="#1A1B3D14"
+        ),
+    )
+
+
+def _empty_state(icon: str, title: str, sub: str) -> ft.Container:
+    return ft.Container(
+        content=ft.Column(
+            [
+                ft.Icon(icon, size=44, color=C["text3"]),
+                ft.Text(title, size=15, weight=ft.FontWeight.W_600, color=C["text2"]),
+                ft.Text(sub, size=12, color=C["text3"]),
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=10,
+        ),
+        alignment=ft.alignment.center,
+        expand=True,
+    )
+
+
+def _outline_pagination(text: str, icon: str, on_click, disabled: bool) -> ft.OutlinedButton:
+    return ft.OutlinedButton(
+        text,
+        icon=icon,
+        on_click=on_click,
+        disabled=disabled,
+        height=36,
+        style=ft.ButtonStyle(
+            shape=ft.RoundedRectangleBorder(radius=RADIUS["control"]),
+            side=ft.BorderSide(1, C["border"]),
+        ),
+    )
+
 
 def main(page: ft.Page):
-    page.title = "番茄CLI · fanqiecli 图形界面  v2.0"
-    page.window_width = 1320
-    page.window_height = 880
-    page.padding = 14
+    page.title = f"番茄小说工作台 · fanqiecli GUI v{APP_VERSION}"
+    page.window_width = 1360
+    page.window_height = 900
+    page.padding = 20
+    page.spacing = 14
+    page.bgcolor = C["bg"]
     page.theme_mode = ft.ThemeMode.LIGHT
+    page.theme = ft.Theme(color_scheme_seed=C["brand"], font_family="Microsoft YaHei")
 
     cli_path = resolve_cli()
     cli = FanqieCLI(cli_path) if cli_path else None
@@ -410,21 +511,23 @@ def main(page: ft.Page):
     cache_dir.mkdir(parents=True, exist_ok=True)
     history_file = cache_dir / "search_history.json"
 
-    # ---- 状态 ----
+    # ---- 状态（集中一处，表现层动作只读写该字典） ----
     state = {
         "books_all": [],      # 搜索拉取到的全部书籍（去重、原始顺序）
         "books": [],          # 当前页可见书籍
         "book": {},           # 当前点击展开的书籍
         "chapters": [],       # 当前页可见章节
         "chapters_all": [],   # 全量目录
-        "checked": set(),      # 勾选的 book_id 集合
+        "checked": set(),     # 勾选的 book_id 集合
+        "sel_book": None,     # 当前展开书籍的 book_id（用于行高亮）
         "spage": 1,
         "cpage": 1,
         "busy": False,
-        "tokens": [],        # 上次搜索分词
+        "tokens": [],         # 上次搜索分词
         "categories": [],     # 当前结果涉及的分类
         "elapsed": 0.0,
         "history": [],        # 搜索历史
+        "_sel": None,
     }
 
     # ---- 历史读写 ----
@@ -458,11 +561,17 @@ def main(page: ft.Page):
 
     # ---- 控件定义 ----
     keyword = ft.TextField(
-        label="书名 / 作者 / 标签关键词（支持多词空格分隔）",
-        width=360, on_submit=lambda e: do_search(None),
+        label="书名 / 作者 / 标签关键词，多词空格分隔",
+        expand=True, height=44,
+        filled=True, fill_color="#F6F7FB",
+        border=ft.InputBorder.OUTLINE, border_radius=RADIUS["control"],
+        border_color=C["border"], content_padding=ft.padding.symmetric(horizontal=14),
+        on_submit=lambda e: do_search(None),
     )
     sort_dropdown = ft.Dropdown(
-        label="排序", width=130, value="相关度优先",
+        label="排序", width=132, value="相关度优先",
+        filled=True, fill_color="#F6F7FB", border_radius=RADIUS["control"],
+        content_padding=ft.padding.symmetric(horizontal=12),
         options=[
             ft.dropdown.Option("相关度优先"),
             ft.dropdown.Option("原始结果"),
@@ -474,11 +583,14 @@ def main(page: ft.Page):
         on_change=lambda e: render_books(),
     )
     category_dropdown = ft.Dropdown(
-        label="分类", width=140, value="全部分类",
+        label="标签", width=150, value="全部分类",
+        filled=True, fill_color="#F6F7FB", border_radius=RADIUS["control"],
+        content_padding=ft.padding.symmetric(horizontal=12),
         options=[ft.dropdown.Option("全部分类")],
         on_change=lambda e: render_books(),
     )
-    status = ft.Text("就绪", color=ft.Colors.GREY_600)
+
+    status_pill = _pill("就绪", fg=C["text2"], bg=C["chip_bg"])
 
     # 全选 checkbox（表头）
     select_all = ft.Checkbox(label="", value=False, on_change=lambda e: toggle_all(e))
@@ -491,47 +603,76 @@ def main(page: ft.Page):
             ft.DataColumn(ft.Text("作者")),
             ft.DataColumn(ft.Text("评分")),
             ft.DataColumn(ft.Text("字数")),
-            ft.DataColumn(ft.Text("分类")),
+            ft.DataColumn(ft.Text("标签")),
             ft.DataColumn(ft.Text("操作")),
         ],
         rows=[],
         expand=True,
-        column_spacing=16,
+        column_spacing=18,
+        heading_row_color="#F6F7FB",
+        heading_row_height=40,
+        data_row_min_height=54,
+        heading_text_style=ft.TextStyle(size=12, color=C["text2"], weight=ft.FontWeight.W_600),
+        data_text_style=ft.TextStyle(size=13, color=C["text"]),
+        show_checkbox_column=False,
     )
-    book_prev = ft.ElevatedButton("‹ 上一页", on_click=lambda e: goto_book_page(state["spage"] - 1))
-    book_next = ft.ElevatedButton("下一页 ›", on_click=lambda e: goto_book_page(state["spage"] + 1))
-    book_page_label = ft.Text("第 0/0 页 · 共 0 本", color=ft.Colors.GREY_600)
+    results_body = ft.Container(expand=True)
 
-    history_row = ft.Row(controls=[], wrap=True, spacing=6)
+    book_prev = _outline_pagination("上一页", ft.Icons.CHEVRON_LEFT,
+                                    lambda e: goto_book_page(state["spage"] - 1), True)
+    book_next = _outline_pagination("下一页", ft.Icons.CHEVRON_RIGHT,
+                                     lambda e: goto_book_page(state["spage"] + 1), True)
+    book_page_label = ft.Text("第 0/0 页 · 共 0 本", size=12, color=C["text2"])
+
+    history_row = ft.Row(controls=[], wrap=True, spacing=8)
 
     info_md = ft.Markdown("", selectable=True, expand=True)
+    meta_chips = ft.Row(controls=[], wrap=True, spacing=8)
     chapter_table = ft.DataTable(
         columns=[ft.DataColumn(ft.Text("#")), ft.DataColumn(ft.Text("章节"))],
         rows=[],
         expand=True,
+        column_spacing=18,
+        heading_row_color="#F6F7FB",
+        heading_row_height=40,
+        heading_text_style=ft.TextStyle(size=12, color=C["text2"], weight=ft.FontWeight.W_600),
+        data_text_style=ft.TextStyle(size=13, color=C["text"]),
+        show_checkbox_column=False,
     )
-    chap_count = ft.Text("共 0 章", color=ft.Colors.GREY_600)
-    chap_prev = ft.ElevatedButton("‹ 上一页", on_click=lambda e: goto_chap_page(state["cpage"] - 1))
-    chap_next = ft.ElevatedButton("下一页 ›", on_click=lambda e: goto_chap_page(state["cpage"] + 1))
-    chap_page_label = ft.Text("第 0/0 页", color=ft.Colors.GREY_600)
-    reader = ft.Text("", selectable=True, size=15, expand=True)
+    chapters_body = ft.Container(expand=True)
+    chap_count = ft.Text("共 0 章", size=12, color=C["text2"])
+    chap_prev = _outline_pagination("上一页", ft.Icons.CHEVRON_LEFT,
+                                    lambda e: goto_chap_page(state["cpage"] - 1), True)
+    chap_next = _outline_pagination("下一页", ft.Icons.CHEVRON_RIGHT,
+                                   lambda e: goto_chap_page(state["cpage"] + 1), True)
+    chap_page_label = ft.Text("第 0/0 页", size=12, color=C["text2"])
+    reader = ft.Text("", selectable=True, size=15, expand=True, color=C["text"])
 
-    batch_btn = ft.ElevatedButton(
-        "批量下载选中（0）", on_click=lambda e: do_download_selected(e),
-        bgcolor=ft.Colors.INDIGO_400, color=ft.Colors.WHITE,
+    batch_btn = ft.FilledButton(
+        "批量下载选中（0）", icon=ft.Icons.DOWNLOAD,
+        on_click=lambda e: do_download_selected(e),
+        bgcolor=C["brand"], color=ft.Colors.WHITE, height=40,
+        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=RADIUS["control"])),
     )
 
     log_box = ft.Container(
-        content=ft.ListView(controls=[], auto_scroll=True, expand=True),
-        bgcolor="#1e1e1e", border_radius=8, padding=10, height=160,
+        content=ft.ListView(controls=[], auto_scroll=True, expand=True, spacing=4),
+        bgcolor=C["terminal"], border_radius=RADIUS["control"], padding=12, height=160,
     )
 
-    def add_log(text: str, color: str = "#d4d4d4"):
+    def add_log(text: str, color: str = C["terminal_text"]):
         log_box.content.controls.append(ft.Text(text, color=color, size=12, font_family="Consolas"))
         page.update()
 
-    def set_status(text: str):
-        status.value = text
+    def set_status(text: str, tone: str = "neutral"):
+        palette = {"neutral": (C["text2"], C["chip_bg"]),
+                   "busy": (C["brand"], C["brand_soft"]),
+                   "ok": (C["ok"], "#DCFCE7"),
+                   "bad": (C["bad"], "#FEE2E2")}
+        fg, bg = palette.get(tone, palette["neutral"])
+        status_pill.content.value = text
+        status_pill.content.color = fg
+        status_pill.bgcolor = bg
         page.update()
 
     # ---- 业务动作 ----
@@ -570,11 +711,12 @@ def main(page: ft.Page):
         bid = b.get("book_id") or ""
         name = book_name(b)
         author = book_author(b)
-        score = b.get("score") or "—"
-        category = book_category(b)
+        score = book_score(b)
         chapters = book_chapters(b)
         words = book_words(b)
         word_label = fmt_words(words) if words > 0 else (f"{chapters}章" if chapters else "—")
+        tag_list = book_tag_list(b)
+        tag_label = tag_list[0] if tag_list else "—"
         checked = bid in state["checked"]
         _, reasons = relevance(b, state["tokens"])
         # 书名旁只展示强命中来源，简介/角色等弱信号不在列表里打标
@@ -582,11 +724,10 @@ def main(page: ft.Page):
 
         name_cell = ft.Row(
             controls=[
-                ft.Text(name, width=180),
-                *[ft.Text(r, size=11, color=ft.Colors.INDIGO_400) for r in show_reasons],
+                ft.Text(name, width=172, weight=ft.FontWeight.W_600, color=C["text"]),
+                *[ _pill(r, fg=C["brand"], bg=C["brand_soft"], size=10) for r in show_reasons],
             ],
-            spacing=6,
-            wrap=True,
+            spacing=6, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
         def on_check(e, b_id=bid):
@@ -603,25 +744,41 @@ def main(page: ft.Page):
             cells=[
                 ft.DataCell(ft.Checkbox(value=checked, on_change=on_check)),
                 ft.DataCell(name_cell),
-                ft.DataCell(ft.Text(author, width=140)),
-                ft.DataCell(ft.Text(str(score))),
-                ft.DataCell(ft.Text(word_label)),
-                ft.DataCell(ft.Text(str(category))),
-                ft.DataCell(ft.ElevatedButton("下载", on_click=on_download, height=32)),
+                ft.DataCell(ft.Text(author, width=128, color=C["text2"])),
+                ft.DataCell(_score_chip(score)),
+                ft.DataCell(ft.Text(word_label, color=C["text2"])),
+                ft.DataCell(_pill(tag_label)),
+                ft.DataCell(ft.OutlinedButton(
+                    "下载", icon=ft.Icons.DOWNLOAD, height=34,
+                    on_click=on_download,
+                    style=ft.ButtonStyle(
+                        shape=ft.RoundedRectangleBorder(radius=RADIUS["control"]),
+                        side=ft.BorderSide(1, C["border"]),
+                    ),
+                )),
             ],
+            selected=(bid == state["sel_book"]),
+            color=C["row_sel"] if bid == state["sel_book"] else None,
             on_select_changed=lambda e, bb=b: open_book(bb),
         )
 
     def render_history():
         history_row.controls.clear()
         if state["history"]:
-            history_row.controls.append(ft.Text("最近搜索：", size=12, color=ft.Colors.GREY_600))
+            history_row.controls.append(
+                ft.Row([ft.Icon(ft.Icons.HISTORY, size=14, color=C["text3"]),
+                        ft.Text("最近搜索", size=12, color=C["text3"])], spacing=6)
+            )
             for kw in state["history"]:
                 history_row.controls.append(
-                    ft.TextButton(kw, on_click=lambda e, k=kw: (setattr(keyword, "value", k), do_search(None)))
+                    ft.TextButton(
+                        kw, bgcolor=C["brand_soft"], color=C["brand"],
+                        height=30, on_click=lambda e, k=kw: (setattr(keyword, "value", k), do_search(None)),
+                    )
                 )
             history_row.controls.append(
-                ft.TextButton("清空", on_click=lambda e: (state["history"].clear(), save_history(), render_history(), page.update()))
+                ft.TextButton("清空", height=30,
+                              on_click=lambda e: (state["history"].clear(), save_history(), render_history(), page.update()))
             )
         page.update()
 
@@ -646,6 +803,12 @@ def main(page: ft.Page):
             (b.get("book_id") or "") in state["checked"] for b in _filtered_by_category(state["books_all"])
         )
         batch_btn.text = f"批量下载选中（{len(state['checked'])}）"
+
+        if total == 0:
+            results_body.content = _empty_state(
+                ft.Icons.SEARCH_OFF, "暂无匹配书籍", "换个关键词，或减少限定词后重新搜索")
+        else:
+            results_body.content = book_table
         page.update()
 
     def goto_book_page(p: int):
@@ -671,7 +834,7 @@ def main(page: ft.Page):
         if not kw:
             page.open(ft.SnackBar(ft.Text("请输入搜索关键词。")))
             return
-        set_status("搜索中…")
+        set_status("搜索中…", "busy")
         add_log(f"搜索：{kw}（智能分词：{', '.join(tokenize(kw)) or '—'}）", "#9cdcfe")
 
         def worker():
@@ -688,11 +851,12 @@ def main(page: ft.Page):
                 state["tokens"] = tokenize(kw)
                 state["checked"].clear()
                 state["book"] = {}
+                state["sel_book"] = None
                 state["spage"] = 1
                 state["elapsed"] = time.time() - t0
                 push_history(kw)
 
-                # 分类标签下拉：汇总全部标签字段并去重
+                # 标签下拉：汇总全部标签字段并去重
                 cats, cseen = [], set()
                 for b in dedup:
                     for c in book_tag_list(b):
@@ -706,15 +870,15 @@ def main(page: ft.Page):
                 render_history()
                 render_books()
                 if dedup:
-                    set_status(f"找到 {len(dedup)} 本")
+                    set_status(f"找到 {len(dedup)} 本", "ok")
                     add_log(f"返回 {len(dedup)} 条结果（已去重），耗时 {state['elapsed']:.1f}s", "#9cdcfe")
                 else:
-                    set_status("无匹配结果")
+                    set_status("无匹配结果", "bad")
                     add_log("未找到匹配书籍，可尝试更换关键词或减少限定词。", "#f48771")
                     page.open(ft.SnackBar(ft.Text("未找到匹配书籍，可尝试更换关键词。")))
             except Exception as e:  # noqa: BLE001
                 state["elapsed"] = time.time() - t0
-                set_status("出错")
+                set_status("出错", "bad")
                 add_log(f"搜索失败：{e}", "#f48771")
             finally:
                 page.update()
@@ -723,15 +887,17 @@ def main(page: ft.Page):
 
     def open_book(b: dict):
         """点击书籍：右侧直接加载详情与目录。"""
+        state["sel_book"] = b.get("book_id") or ""
         state["book"] = b
         load_detail(b)
         load_chapters(b)
+        render_books()
 
     def load_detail(b: dict):
         book_id = b.get("book_id", "")
         if not book_id:
             return
-        set_status("加载详情…")
+        set_status("加载详情…", "busy")
 
         def worker():
             try:
@@ -739,19 +905,23 @@ def main(page: ft.Page):
                 if info:
                     state["book"] = info
                 name = book_name(info or b)
-                md = (
-                    f"## 《{name}》\n\n"
-                    f"- **作者**：{info.get('author') or book_author(b)}\n"
-                    f"- **评分**：{info.get('score') or b.get('score') or '—'}\n"
-                    f"- **分类**：{info.get('tags') or info.get('category') or book_tags(b) or '—'}\n"
-                    f"- **章节数**：{info.get('serial_count') or book_chapters(b) or '—'}\n"
-                    f"- **字数**：{fmt_words(info.get('word_number') or b.get('word_number'))}\n"
-                    f"- **在读**：{info.get('sub_info') or info.get('read_cnt_text') or '—'}\n"
-                    f"- **书号**：`{info.get('book_id') or book_id}`\n\n"
-                    f"### 简介\n\n{info.get('abstract') or info.get('book_abstract_v2') or '（无简介）'}"
-                )
-                info_md.value = md
-                set_status("详情已加载")
+                author = info.get("author") or book_author(b)
+                score = book_score(info or b)
+                chapters = info.get("serial_count") or book_chapters(b)
+                words = fmt_words(info.get("word_number") or b.get("word_number"))
+                read = info.get("sub_info") or info.get("read_cnt_text") or "—"
+                tag_str = info.get("tags") or info.get("category") or book_tags(b) or "—"
+                abstract = info.get("abstract") or info.get("book_abstract_v2") or "（无简介）"
+
+                meta_chips.controls = [
+                    _pill(f"作者 {author}", fg=C["text2"]),
+                    _score_chip(score),
+                    _pill(f"{chapters} 章" if chapters else "—"),
+                    _pill(f"字数 {words}"),
+                    _pill(f"在读 {read}"),
+                ]
+                info_md.value = f"## 《{name}》\n\n**标签**：{tag_str}\n\n### 简介\n\n{abstract}"
+                set_status("详情已加载", "ok")
             except Exception as e:  # noqa: BLE001
                 add_log(f"详情加载失败：{e}", "#f48771")
             finally:
@@ -762,9 +932,11 @@ def main(page: ft.Page):
     def _chap_row(c: dict, global_idx: int) -> ft.DataRow:
         return ft.DataRow(
             cells=[
-                ft.DataCell(ft.Text(str(global_idx + 1), width=50)),
+                ft.DataCell(ft.Text(str(global_idx + 1), width=50, color=C["text3"])),
                 ft.DataCell(ft.Text(c.get("title", ""))),
             ],
+            selected=(state.get("_sel") == global_idx),
+            color=C["row_sel"] if state.get("_sel") == global_idx else None,
             on_select_changed=lambda e, gi=global_idx: state.update({"_sel": gi}),
         )
 
@@ -785,6 +957,9 @@ def main(page: ft.Page):
         chap_page_label.value = f"第 {state['cpage']}/{pages} 页"
         chap_prev.disabled = state["cpage"] <= 1
         chap_next.disabled = state["cpage"] >= pages
+
+        chapters_body.content = chapter_table if total else _empty_state(
+            ft.Icons.MENU_BOOK, "暂无章节目录", "从左侧选择一本书后自动加载目录")
         page.update()
 
     def goto_chap_page(p: int):
@@ -797,7 +972,7 @@ def main(page: ft.Page):
         book_id = b.get("book_id", "")
         if not book_id:
             return
-        set_status("加载目录…")
+        set_status("加载目录…", "busy")
 
         def worker():
             try:
@@ -807,7 +982,7 @@ def main(page: ft.Page):
                 state["cpage"] = 1
                 state["_sel"] = None
                 render_chapters()
-                set_status("目录已加载")
+                set_status("目录已加载", "ok")
             except Exception as e:  # noqa: BLE001
                 add_log(f"目录加载失败：{e}", "#f48771")
             finally:
@@ -825,14 +1000,14 @@ def main(page: ft.Page):
         chapter = state["chapters_all"][sel]
         item_id = chapter.get("item_id", "")
         title = chapter.get("title", "")
-        set_status("加载正文…")
+        set_status("加载正文…", "busy")
 
         def worker():
             try:
                 data = cli.chapter(item_id)
                 text = data.get("text") or data.get("content") or ""
                 reader.value = f"**{title}**\n\n{text}"
-                set_status("正文已加载")
+                set_status("正文已加载", "ok")
             except Exception as e:  # noqa: BLE001
                 add_log(f"正文加载失败：{e}", "#f48771")
             finally:
@@ -850,7 +1025,7 @@ def main(page: ft.Page):
             return
         cache = str(cache_dir)
         state["busy"] = True
-        set_status(f"下载《{b_name}》…")
+        set_status(f"下载《{b_name}》…", "busy")
         add_log(f"──── 下载：{b_name}（{book_id}） ────", "#9cdcfe")
 
         def worker():
@@ -860,11 +1035,11 @@ def main(page: ft.Page):
                     on_line=lambda line: add_log(line, "#d4d4d4"),
                 )
                 if ok:
-                    set_status("下载完成")
+                    set_status("下载完成", "ok")
                     add_log("✅ " + tail, "#89d185")
                     page.open(ft.SnackBar(ft.Text(f"下载完成。\n{tail}")))
                 else:
-                    set_status("下载失败")
+                    set_status("下载失败", "bad")
                     add_log("❌ " + tail, "#f48771")
                     page.open(ft.SnackBar(ft.Text(f"下载失败：{tail}")))
             finally:
@@ -885,7 +1060,7 @@ def main(page: ft.Page):
             return
         cache = str(cache_dir)
         state["busy"] = True
-        set_status(f"批量下载中（{len(entries)} 本）…")
+        set_status(f"批量下载中（{len(entries)} 本）…", "busy")
 
         def worker():
             total = len(entries)
@@ -906,7 +1081,7 @@ def main(page: ft.Page):
                         add_log("❌ " + tail, "#f48771")
                 except Exception as e:  # noqa: BLE001
                     add_log(f"❌ 异常：{e}", "#f48771")
-            set_status(f"批量完成：{done}/{total} 本成功")
+            set_status(f"批量完成：{done}/{total} 本成功", "ok")
             add_log(f"==== 批量结束：{done}/{total} 本成功 ====", "#9cdcfe")
             page.open(ft.SnackBar(ft.Text(f"批量下载结束：{done}/{total} 本成功。")))
             state["busy"] = False
@@ -915,68 +1090,120 @@ def main(page: ft.Page):
         threading.Thread(target=worker, daemon=True).start()
 
     # ---- 布局组装 ----
-    search_bar = ft.Row(
-        controls=[
-            keyword, sort_dropdown, category_dropdown,
-            ft.ElevatedButton("🔍 搜索", on_click=do_search),
-            ft.Container(expand=True),
-            status,
-        ],
-        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    brand_header = ft.Container(
+        content=ft.Row(
+            [
+                ft.Icon(ft.Icons.LIBRARY_BOOKS, size=30, color=C["brand"]),
+                ft.Column(
+                    [
+                        ft.Text("番茄小说工作台", size=19, weight=ft.FontWeight.W_700, color=C["text"]),
+                        ft.Text("fanqiecli GUI · 智能搜书 / 详情 / 试读 / 并发下载", size=12, color=C["text3"]),
+                    ],
+                    spacing=2,
+                ),
+                ft.Container(expand=True),
+                status_pill,
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        padding=ft.padding.symmetric(horizontal=4),
     )
 
-    left_panel = ft.Container(
-        content=ft.Column(
+    search_card = _card(
+        ft.Row(
+            [keyword, sort_dropdown, category_dropdown,
+             ft.FilledButton(
+                 "搜索", icon=ft.Icons.SEARCH, on_click=do_search, height=44,
+                 bgcolor=C["brand"], color=ft.Colors.WHITE,
+                 style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=RADIUS["control"])),
+             )],
+            spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        padding=14,
+    )
+
+    left_panel = _card(
+        ft.Column(
             controls=[
                 ft.Row(
-                    controls=[select_all, ft.Text("全选筛选结果", size=13, color=ft.Colors.GREY_600),
-                              ft.Container(expand=True), book_prev, book_page_label, book_next],
+                    controls=[
+                        select_all, ft.Text("全选", size=13, color=C["text2"]),
+                        ft.Container(expand=True),
+                        book_prev, book_page_label, book_next,
+                    ],
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-                book_table,
+                results_body,
             ],
-            expand=True,
+            spacing=10, expand=True,
         ),
-        border=ft.border.all(1, ft.Colors.OUTLINE_VARIANT), border_radius=8, padding=8,
+        expand=True,
+    )
+
+    detail_tab = ft.Container(
+        padding=12, expand=True,
+        content=ft.ListView(
+            controls=[meta_chips, ft.Divider(height=1, color=C["border"]), info_md],
+            expand=True, auto_scroll=False, spacing=12,
+        ),
+    )
+    chapters_tab = ft.Column(
+        controls=[
+            ft.Row(
+                [
+                    ft.FilledButton("试读选中章节", icon=ft.Icons.PLAY_ARROW, on_click=do_read,
+                                    height=38, bgcolor=C["brand"], color=ft.Colors.WHITE,
+                                    style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=RADIUS["control"]))),
+                    ft.Container(expand=True), chap_prev, chap_page_label, chap_next, chap_count,
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            chapters_body,
+        ],
+        spacing=10, expand=True,
+    )
+    reader_tab = ft.Container(
+        padding=12, expand=True,
+        content=ft.ListView(controls=[reader], expand=True, auto_scroll=False),
     )
 
     tabs = ft.Tabs(
         expand=True,
+        indicator_color=C["brand"],
+        label_color=C["brand"],
+        unselected_label_color=C["text2"],
         tabs=[
-            ft.Tab(text="书籍详情", content=ft.Container(
-                padding=10, content=ft.ListView(controls=[info_md], expand=True, auto_scroll=False))),
-            ft.Tab(text="章节目录", content=ft.Column(
-                controls=[
-                    ft.Row([
-                        ft.ElevatedButton("试读选中章节", on_click=do_read),
-                        chap_prev, chap_page_label, chap_next,
-                        ft.Container(expand=True), chap_count,
-                    ]),
-                    ft.Container(content=chapter_table, expand=True),
-                ],
-                expand=True,
-            )),
-            ft.Tab(text="正文阅读", content=ft.Container(
-                padding=10, content=ft.ListView(controls=[reader], expand=True, auto_scroll=False))),
+            ft.Tab(text="书籍详情", content=detail_tab),
+            ft.Tab(text="章节目录", content=chapters_tab),
+            ft.Tab(text="正文阅读", content=reader_tab),
         ],
     )
+    right_panel = _card(tabs, expand=True)
 
-    body = ft.Row(controls=[left_panel, ft.Container(expand=True, content=tabs, padding=4)], expand=True)
+    body = ft.Row(controls=[left_panel, right_panel], expand=True, spacing=14)
 
-    download_panel = ft.Container(
-        content=ft.Column(controls=[
+    download_panel = _card(
+        ft.Column(controls=[
             ft.Row(controls=[
-                ft.Text("下载默认整本 · 最大并发 24 · 自动按书名命名", size=13, color=ft.Colors.GREY_600),
+                ft.Icon(ft.Icons.DOWNLOAD, size=18, color=C["text3"]),
+                ft.Text("下载默认整本 · 最大并发 24 · 自动按书名命名 · 缓存断点续传",
+                        size=13, color=C["text2"]),
                 ft.Container(expand=True),
                 batch_btn,
-            ]),
+            ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
             log_box,
-        ]),
-        border=ft.border.all(1, ft.Colors.OUTLINE_VARIANT), border_radius=8, padding=10,
-        margin=ft.margin.only(top=10),
+        ], spacing=10),
     )
 
-    page.add(search_bar, history_row, body, download_panel)
+    # 初始空状态
+    results_body.content = _empty_state(ft.Icons.LIBRARY_BOOKS, "输入关键词开始搜书",
+                                        "支持书名 / 作者 / 标签，多词空格分隔")
+    chapters_body.content = _empty_state(ft.Icons.MENU_BOOK, "暂无章节目录",
+                                         "从左侧选择一本书后自动加载目录")
+
+    page.add(brand_header, search_card, ft.Row(controls=[history_row], wrap=True, spacing=8),
+             body, download_panel)
 
     if not cli_path:
         page.open(ft.SnackBar(ft.Text("未找到 fanqie，请先安装 CLI。")))

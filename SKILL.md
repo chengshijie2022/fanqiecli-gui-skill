@@ -12,6 +12,8 @@ description: 番茄小说 CLI 与图形界面一体化技能。一键安装 fanq
 ```
 fanqiecli-gui/
 ├── SKILL.md                     # 本文件（技能入口）
+├── manifest.json                # 版本 / 运行时 / CLI / 打包器清单（单一事实来源）
+├── CHANGELOG.md                 # 版本变更记录
 ├── requirements.txt             # 源码模式 Python 依赖（flet 0.27.6）
 ├── scripts/
 │   ├── install-cli.ps1          # 安装/自检 fanqie 二进制（校验 SHA256、写入用户 PATH）
@@ -22,7 +24,8 @@ fanqiecli-gui/
 │   └── fanqiecli_gui.py         # GUI 源码（可改可二次打包）
 └── references/
     ├── cli-usage.md             # CLI 命令速查与脚本化用法
-    └── gui-usage.md             # GUI 界面操作说明
+    ├── gui-usage.md             # GUI 界面操作说明
+    └── architecture.md          # 分层、状态/线程模型、扩展点与打包流程
 ```
 
 ## 标准工作流（Agent 操作步骤）
