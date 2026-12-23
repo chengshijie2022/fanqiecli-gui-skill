@@ -6,9 +6,9 @@ fanqiecli GUI —— 番茄小说 CLI 图形界面（Flet 版）v2.0
 
 搜索体系（智能搜索）
   - 关键词智能分词：空格 / 顿号 / 逗号 / 斜杠等分隔，自动去重、归一化
-  - 相关性打分：书名精确 > 书名包含 > 作者 > 标签/分类 > 简介/角色，再叠加评分、热度、篇幅加权
+  - 相关性打分：书名精确 > 书名包含 > 作者 > 全部分类标签 > 简介/角色（弱信号），再叠加评分、热度、篇幅加权
   - 相关度优先排序（默认），另支持原始结果 / 书名 / 评分 / 字数 / 热度排序
-  - 分类二次过滤；搜索历史（本地持久化，点击即重搜）；匹配来源标签；耗时统计
+  - 分类标签二次过滤（汇总 tags / pure_category_tags / category / category_schema / category_v2）；搜索历史（本地持久化，点击即重搜）；书名旁仅展示强命中来源；耗时统计
   - 拉取全部可获取结果并去重，每页 10 本翻页
 
 其他功能
@@ -111,12 +111,64 @@ def book_read_count(b: dict) -> int:
     return _to_int(b.get("read_count") or b.get("reader_uv_14day") or 0) or 0
 
 
+def _coerce_tag_list(raw) -> list[str]:
+    """把字符串 / JSON 数组 / 结构数组字段解析成去重标签列表。"""
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        items = raw
+    else:
+        s = str(raw).strip()
+        if not s:
+            return []
+        if s.startswith("["):
+            try:
+                items = json.loads(s)
+            except json.JSONDecodeError:
+                items = [x for x in re.split(r"[,，、/|]", s) if x]
+        else:
+            items = [x for x in re.split(r"[,，、/|]", s) if x]
+    out = []
+    for it in items:
+        if isinstance(it, dict):
+            name = it.get("name") or it.get("Name") or it.get("category") or ""
+            if name:
+                out.append(str(name))
+        elif it:
+            out.append(str(it))
+    seen, res = set(), []
+    for x in out:
+        x = x.strip()
+        if x and x not in seen:
+            seen.add(x)
+            res.append(x)
+    return res
+
+
+def book_tag_list(b: dict) -> list[str]:
+    """汇总书籍全部分类标签：标签串 + 分类串 + 结构数组（category_schema / category_v2）。"""
+    tags: list[str] = []
+    for k in ("tags", "pure_category_tags", "category", "complete_category"):
+        tags += _coerce_tag_list(b.get(k))
+    for k in ("category_schema", "category_v2"):
+        tags += _coerce_tag_list(b.get(k))
+    seen, res = set(), []
+    for x in tags:
+        if x in _GENERIC_TAGS:
+            continue
+        if x not in seen:
+            seen.add(x)
+            res.append(x)
+    return res
+
+
 def book_category(b: dict) -> str:
-    return b.get("category") or b.get("pure_category_tags") or "未分类"
+    lst = book_tag_list(b)
+    return lst[0] if lst else "未分类"
 
 
 def book_tags(b: dict) -> str:
-    return b.get("tags") or b.get("pure_category_tags") or ""
+    return ", ".join(book_tag_list(b))
 
 
 def book_abstract(b: dict) -> str:
@@ -161,6 +213,8 @@ def _proc_kwargs() -> dict:
 
 _TOKEN_SPLIT = re.compile(r"[\s,，、;；/|·:：]+")
 _STOPWORDS = {"作者", "小说", "书", "的", "全集", "最新", "全文", "阅读", "下载", "txt"}
+_STRONG_REASONS = {"书名精确", "书名", "作者", "标签"}
+_GENERIC_TAGS = {"精品小说", "小说", "全本", "完结", "免费", "首发", "男频", "女频"}
 
 
 def tokenize(query: str) -> list[str]:
@@ -185,7 +239,8 @@ def relevance(b: dict, tokens: list[str]) -> tuple[float, list[str]]:
 
     name = book_name(b).lower()
     author = book_author(b).lower()
-    tags = (book_tags(b) + " " + book_category(b)).lower()
+    tag_list = [t.lower() for t in book_tag_list(b)]
+    tags_text = " ".join(tag_list)
     abstract = book_abstract(b).lower()
     roles = str(b.get("roles") or b.get("role") or "").lower()
 
@@ -212,20 +267,21 @@ def relevance(b: dict, tokens: list[str]) -> tuple[float, list[str]]:
         reasons.append("作者")
         hit_tokens.update(author_hits)
 
-    # 标签 / 分类命中
-    tag_hits = [t for t in tokens if t in tags]
+    # 标签 / 分类命中（标签词与关键词双向包含，覆盖分类体系里的全部标签）
+    tag_hits = [
+        t for t in tokens
+        if any(t in tag or tag in t for tag in tag_list) or t in tags_text
+    ]
     if tag_hits:
         score += 18 + 4 * len(tag_hits)
         reasons.append("标签")
         hit_tokens.update(tag_hits)
 
-    # 简介 / 角色命中（弱信号）
+    # 简介 / 角色命中（弱信号，仅计入分数，不在书名旁展示）
     if any(t in abstract for t in tokens):
         score += 6
-        reasons.append("简介")
     if any(t in roles for t in tokens):
         score += 6
-        reasons.append("角色")
 
     # 覆盖度：命中关键词占比越高，分越稳
     coverage = len(hit_tokens) / len(tokens)
@@ -489,7 +545,7 @@ def main(page: ft.Page):
         cat = category_dropdown.value or "全部分类"
         if cat == "全部分类":
             return list(books)
-        return [b for b in books if cat in book_category(b)]
+        return [b for b in books if cat in book_tag_list(b)]
 
     def _sorted(books: list[dict]) -> list[dict]:
         key = sort_dropdown.value
@@ -521,11 +577,13 @@ def main(page: ft.Page):
         word_label = fmt_words(words) if words > 0 else (f"{chapters}章" if chapters else "—")
         checked = bid in state["checked"]
         _, reasons = relevance(b, state["tokens"])
+        # 书名旁只展示强命中来源，简介/角色等弱信号不在列表里打标
+        show_reasons = [r for r in reasons if r in _STRONG_REASONS][:2]
 
         name_cell = ft.Row(
             controls=[
                 ft.Text(name, width=180),
-                *[ft.Text(r, size=11, color=ft.Colors.INDIGO_400) for r in reasons[:2]],
+                *[ft.Text(r, size=11, color=ft.Colors.INDIGO_400) for r in show_reasons],
             ],
             spacing=6,
             wrap=True,
@@ -634,13 +692,13 @@ def main(page: ft.Page):
                 state["elapsed"] = time.time() - t0
                 push_history(kw)
 
-                # 分类下拉去重
+                # 分类标签下拉：汇总全部标签字段并去重
                 cats, cseen = [], set()
                 for b in dedup:
-                    c = book_category(b)
-                    if c and c not in cseen:
-                        cseen.add(c)
-                        cats.append(c)
+                    for c in book_tag_list(b):
+                        if c and c not in cseen:
+                            cseen.add(c)
+                            cats.append(c)
                 state["categories"] = cats
                 category_dropdown.options = [ft.dropdown.Option("全部分类")] + [ft.dropdown.Option(c) for c in cats]
                 category_dropdown.value = "全部分类"
@@ -685,7 +743,7 @@ def main(page: ft.Page):
                     f"## 《{name}》\n\n"
                     f"- **作者**：{info.get('author') or book_author(b)}\n"
                     f"- **评分**：{info.get('score') or b.get('score') or '—'}\n"
-                    f"- **分类**：{info.get('tags') or info.get('category') or book_category(b)}\n"
+                    f"- **分类**：{info.get('tags') or info.get('category') or book_tags(b) or '—'}\n"
                     f"- **章节数**：{info.get('serial_count') or book_chapters(b) or '—'}\n"
                     f"- **字数**：{fmt_words(info.get('word_number') or b.get('word_number'))}\n"
                     f"- **在读**：{info.get('sub_info') or info.get('read_cnt_text') or '—'}\n"
