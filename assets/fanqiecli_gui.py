@@ -7,7 +7,7 @@ fanqiecli GUI —— 番茄小说 CLI 图形界面（Flet 版）v2.0
 搜索体系（智能搜索）
   - 关键词智能分词：空格 / 顿号 / 逗号 / 斜杠等分隔，自动去重、归一化
   - 相关性打分：书名精确 > 书名包含 > 作者 > 标签/分类 > 简介/角色，再叠加评分、热度、篇幅加权
-  - 智能推荐排序（默认），另支持按书名 / 评分 / 字数 / 热度排序
+  - 相关度优先排序（默认），另支持原始结果 / 书名 / 评分 / 字数 / 热度排序
   - 分类二次过滤；搜索历史（本地持久化，点击即重搜）；匹配来源标签；耗时统计
   - 拉取全部可获取结果并去重，每页 10 本翻页
 
@@ -140,6 +140,21 @@ def fmt_read(n: int) -> str:
     return str(n)
 
 
+# Windows 下隐藏子进程控制台：父程序为 windowed 时，子进程默认会另弹黑框，
+# 必须用 CREATE_NO_WINDOW + 隐藏窗口 STARTUPINFO 双重抑制。
+if os.name == "nt":
+    _CREATE_NO_WINDOW = 0x08000000
+    _HIDE_STARTUPINFO = subprocess.STARTUPINFO()
+    _HIDE_STARTUPINFO.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    _HIDE_STARTUPINFO.wShowWindow = 0  # SW_HIDE
+
+
+def _proc_kwargs() -> dict:
+    if os.name == "nt":
+        return {"creationflags": _CREATE_NO_WINDOW, "startupinfo": _HIDE_STARTUPINFO}
+    return {}
+
+
 # ---------------------------------------------------------------------------
 # 2. 智能搜索：分词 / 相关性打分 / 过滤排序
 # ---------------------------------------------------------------------------
@@ -216,10 +231,10 @@ def relevance(b: dict, tokens: list[str]) -> tuple[float, list[str]]:
     coverage = len(hit_tokens) / len(tokens)
     score *= 0.6 + 0.4 * coverage
 
-    # 质量与热度加权（避免同名低分书压过高分好书）
-    score += min(book_score(b), 10.0) * 1.2
-    score += min(math.log10(book_read_count(b) + 1) * 6.0, 18.0)
-    score += min(book_chapters(b) / 100.0, 5.0)
+    # 评分 / 热度 / 篇幅仅作同档微弱加权，不能压过关键词本身的命中
+    score += min(book_score(b), 10.0) * 0.3
+    score += min(math.log10(book_read_count(b) + 1) * 1.5, 4.0)
+    score += min(book_chapters(b) / 100.0, 2.0)
 
     # 多词未在书名/作者/标签中命中任何一个，降权（仅简介弱相关）
     if not reasons:
@@ -242,6 +257,7 @@ class FanqieCLI:
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            **_proc_kwargs(),
         )
         return proc.returncode, proc.stdout, proc.stderr
 
@@ -306,6 +322,7 @@ class FanqieCLI:
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
+                **_proc_kwargs(),
             )
             last = ""
             for line in proc.stdout:
@@ -389,9 +406,10 @@ def main(page: ft.Page):
         width=360, on_submit=lambda e: do_search(None),
     )
     sort_dropdown = ft.Dropdown(
-        label="排序", width=130, value="智能推荐",
+        label="排序", width=130, value="相关度优先",
         options=[
-            ft.dropdown.Option("智能推荐"),
+            ft.dropdown.Option("相关度优先"),
+            ft.dropdown.Option("原始结果"),
             ft.dropdown.Option("书名"),
             ft.dropdown.Option("评分"),
             ft.dropdown.Option("字数"),
@@ -476,6 +494,9 @@ def main(page: ft.Page):
     def _sorted(books: list[dict]) -> list[dict]:
         key = sort_dropdown.value
         tokens = state["tokens"]
+        if key == "原始结果":
+            # 保留 CLI 返回的原始顺序，不做任何重排/推介
+            return list(books)
         if key == "书名":
             return sorted(books, key=lambda b: book_name(b))
         if key == "评分":
@@ -484,7 +505,7 @@ def main(page: ft.Page):
             return sorted(books, key=lambda b: book_words(b) or book_chapters(b), reverse=True)
         if key == "热度":
             return sorted(books, key=lambda b: book_read_count(b), reverse=True)
-        # 智能推荐：相关性 → 评分 → 热度
+        # 相关度优先：关键词命中 → 评分 → 热度（仅同档微调）
         scored = [(relevance(b, tokens)[0], b) for b in books]
         scored.sort(key=lambda x: (x[0], book_score(x[1]), book_read_count(x[1])), reverse=True)
         return [b for _, b in scored]
