@@ -38,11 +38,14 @@ fanqie --help        # 全部子命令
 |---|---|
 | `book_id` | 书籍 ID，后续详情 / 目录 / 下载都用它 |
 | `original_book_name` / `book_name` | 书名 |
-| `author` | 作者 |
-| `score` | 评分（字符串，如 `9.9`） |
+| `author` / `original_author` | 作者 |
+| `score` / `final_score_v3` | 评分（字符串，如 `9.9`） |
 | `word_number` | 字数（字符串，单位：字；`0` 表示缺失） |
-| `category` / `pure_category_tags` | 分类 |
+| `serial_count` / `chapter_number` | 章节数（字数缺失时可作篇幅参考） |
+| `read_count` / `reader_uv_14day` | 在读热度（用于热度排序） |
+| `category` / `pure_category_tags` / `tags` | 分类与标签 |
 | `abstract` / `book_abstract_v2` | 简介 |
+| `roles` / `role` | 主要角色 |
 
 ## 缓存与续传
 

@@ -1,6 +1,6 @@
 # fanqiecli-gui Skill 安装说明
 
-自包含技能：一键安装 `fanqie` CLI 并启动本地小说 GUI（搜书 / 排序 / 勾选下载 / 详情目录试读 / 整本并发下载 TXT）。
+自包含技能：一键安装 `fanqie` CLI 并启动本地小说 GUI（智能搜索 / 相关性排序 / 分类过滤 / 搜索历史 / 勾选下载 / 详情目录试读 / 整本并发下载 TXT）；windowed 打包，运行不弹控制台黑框。
 
 ## 包内容
 
@@ -39,7 +39,7 @@ pwsh scripts/launch-gui.ps1
 
 ## 运行前提
 
-- **exe 模式（默认）**：Windows AMD64，无需 Python；首次启动约 1 分钟内自解压加载。
+- **exe 模式（默认）**：Windows AMD64，无需 Python；windowed 无控制台窗口，首次启动约 5 秒自解压加载。
 - **源码模式（回退）**：需 Python 3.10+，脚本自动安装 `flet==0.27.6` 并打兼容补丁。
 - CLI 由 `install-cli.ps1` 自动下载官方二进制并校验；离线环境可预先把 `fanqie.exe` 放入 `%LOCALAPPDATA%\fanqie\bin`。
 
@@ -48,7 +48,7 @@ pwsh scripts/launch-gui.ps1
 修改 `assets/fanqiecli_gui.py` 后，在项目目录用 PyInstaller 重打包：
 
 ```powershell
-python -m PyInstaller --noconfirm --clean --console --onefile --name fanqiecli_gui `
+python -m PyInstaller --noconfirm --clean --windowed --onefile --name fanqiecli_gui `
   --collect-all flet --collect-all flet_web --collect-all fastapi --collect-all uvicorn `
   --collect-all starlette --hidden-import uvicorn.logging `
   --hidden-import uvicorn.protocols.http.h11_impl `

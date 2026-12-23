@@ -1,29 +1,51 @@
 # -*- coding: utf-8 -*-
 """
-fanqiecli GUI —— 番茄小说 CLI 图形界面（Flet 版）
-=================================================
+fanqiecli GUI —— 番茄小说 CLI 图形界面（Flet 版）v2.0
+=====================================================
 基于本机已安装的 `fanqie` 单文件二进制，用 Flet 封装：
-  - 搜书：拉取全部可获取结果并去重，按书名 / 评分 / 字数排序，每页 10 本翻页
+
+搜索体系（智能搜索）
+  - 关键词智能分词：空格 / 顿号 / 逗号 / 斜杠等分隔，自动去重、归一化
+  - 相关性打分：书名精确 > 书名包含 > 作者 > 标签/分类 > 简介/角色，再叠加评分、热度、篇幅加权
+  - 智能推荐排序（默认），另支持按书名 / 评分 / 字数 / 热度排序
+  - 分类二次过滤；搜索历史（本地持久化，点击即重搜）；匹配来源标签；耗时统计
+  - 拉取全部可获取结果并去重，每页 10 本翻页
+
+其他功能
   - 勾选（单选 / 全选）+ 行内下载按钮，批量下载勾选结果
   - 点击书籍即右侧直显详情与章节目录，目录分页、单章正文试读
   - 整本下载，固定最大并发；后台线程执行 CLI，界面不卡死；缓存续传由 CLI 负责
+  - 无控制台窗口运行（打包为 windowed，stdout/stderr 自动兜底到空设备）
 
-依赖：flet 0.27.x（pip install flet==0.27.6）；运行前提是本机已装好 fanqie 二进制。
-
-运行：
-    python fanqiecli_gui.py                      # 桌面窗口
-    set FLET_WEB=1 && python fanqiecli_gui.py   # 浏览器中打开
+依赖：flet 0.27.x；运行前提是本机已装好 fanqie 二进制。
 """
 
 import os
 import sys
 import json
+import re
 import shutil
 import subprocess
 import threading
+import time
+import math
 from pathlib import Path
 
-import flet as ft
+# ---------------------------------------------------------------------------
+# 0. 无窗口兜底：windowed 打包后 sys.stdout/stderr 可能被剥离，先替换为空设备，
+#    避免 uvicorn / flet 写日志时因句柄缺失阻塞或报错。
+# ---------------------------------------------------------------------------
+
+def _null_stream():
+    return open(os.devnull, "w", encoding="utf-8", errors="replace")
+
+
+if getattr(sys, "stdout", None) is None or not hasattr(sys.stdout, "write"):
+    sys.stdout = _null_stream()
+if getattr(sys, "stderr", None) is None or not hasattr(sys.stderr, "write"):
+    sys.stderr = _null_stream()
+
+import flet as ft  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # 1. 常量与 CLI 调用封装
@@ -35,10 +57,12 @@ CANDIDATE_BINS = [
     shutil.which("fanqie") or "",
 ]
 
-SEARCH_PAGE_CAP = 50     # 结果拉取页数上限；CLI 在无更多结果时自动停止，尽量取全部结果
-MAX_WORKERS = 24         # 默认最大并发
+SEARCH_PAGE_CAP = 50     # 结果拉取页数上限；CLI 在无更多结果时自动停止
+SEARCH_WORKERS = 8       # 搜索翻页内部并发
+MAX_WORKERS = 24         # 整本下载最大并发
 BOOK_PAGE_SIZE = 10      # 搜索结果每页条数
 CHAP_PAGE_SIZE = 100     # 目录每页条数
+HISTORY_MAX = 10         # 本地搜索历史条数
 
 
 def resolve_cli() -> str:
@@ -49,11 +73,11 @@ def resolve_cli() -> str:
 
 
 def _to_int(s):
-    s = (s or "").strip()
+    s = str(s or "").strip()
     if not s:
         return None
     try:
-        return int(s)
+        return int(float(s))
     except ValueError:
         return None
 
@@ -62,24 +86,146 @@ def book_name(b: dict) -> str:
     return b.get("original_book_name") or b.get("book_name") or "未知"
 
 
+def book_author(b: dict) -> str:
+    return b.get("original_author") or b.get("author") or "—"
+
+
 def book_score(b: dict) -> float:
-    try:
-        return float(b.get("score") or 0)
-    except (TypeError, ValueError):
-        return 0.0
+    for k in ("score", "final_score_v3", "final_score_v2"):
+        try:
+            return float(b.get(k) or 0)
+        except (TypeError, ValueError):
+            continue
+    return 0.0
+
+
+def book_chapters(b: dict) -> int:
+    return _to_int(b.get("serial_count") or b.get("chapter_number")) or 0
 
 
 def book_words(b: dict) -> int:
-    return _to_int(str(b.get("word_number") or 0)) or 0
+    return _to_int(b.get("word_number")) or 0
+
+
+def book_read_count(b: dict) -> int:
+    return _to_int(b.get("read_count") or b.get("reader_uv_14day") or 0) or 0
+
+
+def book_category(b: dict) -> str:
+    return b.get("category") or b.get("pure_category_tags") or "未分类"
+
+
+def book_tags(b: dict) -> str:
+    return b.get("tags") or b.get("pure_category_tags") or ""
+
+
+def book_abstract(b: dict) -> str:
+    return b.get("abstract") or b.get("book_abstract_v2") or ""
 
 
 def fmt_words(w) -> str:
-    n = _to_int(str(w)) or 0
+    n = _to_int(w) or 0
     if n <= 0:
         return "—"
     if n >= 10000:
         return f"{n / 10000:.1f}万"
     return str(n)
+
+
+def fmt_read(n: int) -> str:
+    if n <= 0:
+        return "—"
+    if n >= 10000:
+        return f"{n / 10000:.1f}万"
+    return str(n)
+
+
+# ---------------------------------------------------------------------------
+# 2. 智能搜索：分词 / 相关性打分 / 过滤排序
+# ---------------------------------------------------------------------------
+
+_TOKEN_SPLIT = re.compile(r"[\s,，、;；/|·:：]+")
+_STOPWORDS = {"作者", "小说", "书", "的", "全集", "最新", "全文", "阅读", "下载", "txt"}
+
+
+def tokenize(query: str) -> list[str]:
+    """分词：分隔符切分、小写归一、去停用词、去重保序。"""
+    tokens, seen = [], set()
+    for raw in _TOKEN_SPLIT.split((query or "").lower()):
+        t = raw.strip("\"'“”‘’()（）[]【】")
+        if t and t not in _STOPWORDS and t not in seen:
+            seen.add(t)
+            tokens.append(t)
+    return tokens
+
+
+def _hit(text: str, token: str) -> bool:
+    return token in (text or "").lower()
+
+
+def relevance(b: dict, tokens: list[str]) -> tuple[float, list[str]]:
+    """返回 (相关性分数, 命中来源标签)。"""
+    if not tokens:
+        return 50.0, []
+
+    name = book_name(b).lower()
+    author = book_author(b).lower()
+    tags = (book_tags(b) + " " + book_category(b)).lower()
+    abstract = book_abstract(b).lower()
+    roles = str(b.get("roles") or b.get("role") or "").lower()
+
+    score = 0.0
+    reasons: list[str] = []
+    hit_tokens: set[str] = set()
+
+    # 书名命中（权重最高）
+    if any(t == name for t in tokens) or name == "".join(tokens):
+        score += 120
+        reasons.append("书名精确")
+        hit_tokens.update(tokens)
+    else:
+        name_hits = [t for t in tokens if t in name]
+        if name_hits:
+            score += 30 + 12 * len(name_hits)
+            reasons.append("书名")
+            hit_tokens.update(name_hits)
+
+    # 作者命中
+    author_hits = [t for t in tokens if t in author]
+    if author_hits:
+        score += 45 + 10 * len(author_hits)
+        reasons.append("作者")
+        hit_tokens.update(author_hits)
+
+    # 标签 / 分类命中
+    tag_hits = [t for t in tokens if t in tags]
+    if tag_hits:
+        score += 18 + 4 * len(tag_hits)
+        reasons.append("标签")
+        hit_tokens.update(tag_hits)
+
+    # 简介 / 角色命中（弱信号）
+    if any(t in abstract for t in tokens):
+        score += 6
+        reasons.append("简介")
+    if any(t in roles for t in tokens):
+        score += 6
+        reasons.append("角色")
+
+    # 覆盖度：命中关键词占比越高，分越稳
+    coverage = len(hit_tokens) / len(tokens)
+    score *= 0.6 + 0.4 * coverage
+
+    # 质量与热度加权（避免同名低分书压过高分好书）
+    score += min(book_score(b), 10.0) * 1.2
+    score += min(math.log10(book_read_count(b) + 1) * 6.0, 18.0)
+    score += min(book_chapters(b) / 100.0, 5.0)
+
+    # 多词未在书名/作者/标签中命中任何一个，降权（仅简介弱相关）
+    if not reasons:
+        score *= 0.4
+
+    return round(score, 2), reasons
 
 
 class FanqieCLI:
@@ -119,7 +265,9 @@ class FanqieCLI:
             return None
 
     def search(self, keyword: str, pages: int = SEARCH_PAGE_CAP) -> list[dict]:
-        _, out, _ = self._run(["search", keyword, "--pages", str(pages), "--json"])
+        _, out, _ = self._run(
+            ["search", keyword, "--pages", str(pages), "-w", str(SEARCH_WORKERS), "--json"]
+        )
         data = self._parse_json(out)
         return data if isinstance(data, list) else []
 
@@ -172,43 +320,88 @@ class FanqieCLI:
 
 
 # ---------------------------------------------------------------------------
-# 2. Flet 界面
+# 3. Flet 界面
 # ---------------------------------------------------------------------------
 
 def main(page: ft.Page):
-    page.title = "番茄CLI · fanqiecli 图形界面  v1.3.2"
-    page.window_width = 1280
-    page.window_height = 860
+    page.title = "番茄CLI · fanqiecli 图形界面  v2.0"
+    page.window_width = 1320
+    page.window_height = 880
     page.padding = 14
     page.theme_mode = ft.ThemeMode.LIGHT
 
     cli_path = resolve_cli()
     cli = FanqieCLI(cli_path) if cli_path else None
 
+    cache_dir = Path.cwd() / "fq_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    history_file = cache_dir / "search_history.json"
+
     # ---- 状态 ----
     state = {
-        "books_all": [],    # 搜索拉取到的全部书籍（去重、原始顺序）
-        "books": [],        # 当前页可见书籍
-        "book": {},         # 当前点击展开的书籍
-        "chapters": [],     # 当前页可见章节
-        "chapters_all": [], # 全量目录
-        "checked": set(),   # 勾选的 book_id 集合
+        "books_all": [],      # 搜索拉取到的全部书籍（去重、原始顺序）
+        "books": [],          # 当前页可见书籍
+        "book": {},           # 当前点击展开的书籍
+        "chapters": [],       # 当前页可见章节
+        "chapters_all": [],   # 全量目录
+        "checked": set(),      # 勾选的 book_id 集合
         "spage": 1,
         "cpage": 1,
         "busy": False,
+        "tokens": [],        # 上次搜索分词
+        "categories": [],     # 当前结果涉及的分类
+        "elapsed": 0.0,
+        "history": [],        # 搜索历史
     }
 
+    # ---- 历史读写 ----
+    def load_history():
+        try:
+            data = json.loads(history_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                state["history"] = [str(x) for x in data][:HISTORY_MAX]
+        except Exception:
+            state["history"] = []
+
+    def save_history():
+        try:
+            history_file.write_text(
+                json.dumps(state["history"], ensure_ascii=False, indent=0),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def push_history(kw: str):
+        kw = kw.strip()
+        if not kw:
+            return
+        hist = [x for x in state["history"] if x != kw]
+        hist.insert(0, kw)
+        state["history"] = hist[:HISTORY_MAX]
+        save_history()
+
+    load_history()
+
     # ---- 控件定义 ----
-    keyword = ft.TextField(label="书名 / 作者关键词", width=280,
-                           on_submit=lambda e: do_search(None))
+    keyword = ft.TextField(
+        label="书名 / 作者 / 标签关键词（支持多词空格分隔）",
+        width=360, on_submit=lambda e: do_search(None),
+    )
     sort_dropdown = ft.Dropdown(
-        label="排序", width=130, value="综合",
+        label="排序", width=130, value="智能推荐",
         options=[
-            ft.dropdown.Option("综合"),
+            ft.dropdown.Option("智能推荐"),
             ft.dropdown.Option("书名"),
             ft.dropdown.Option("评分"),
             ft.dropdown.Option("字数"),
+            ft.dropdown.Option("热度"),
         ],
+        on_change=lambda e: render_books(),
+    )
+    category_dropdown = ft.Dropdown(
+        label="分类", width=140, value="全部分类",
+        options=[ft.dropdown.Option("全部分类")],
         on_change=lambda e: render_books(),
     )
     status = ft.Text("就绪", color=ft.Colors.GREY_600)
@@ -229,12 +422,13 @@ def main(page: ft.Page):
         ],
         rows=[],
         expand=True,
-        column_spacing=18,
+        column_spacing=16,
     )
-    # 搜索结果分页控件
     book_prev = ft.ElevatedButton("‹ 上一页", on_click=lambda e: goto_book_page(state["spage"] - 1))
     book_next = ft.ElevatedButton("下一页 ›", on_click=lambda e: goto_book_page(state["spage"] + 1))
     book_page_label = ft.Text("第 0/0 页 · 共 0 本", color=ft.Colors.GREY_600)
+
+    history_row = ft.Row(controls=[], wrap=True, spacing=6)
 
     info_md = ft.Markdown("", selectable=True, expand=True)
     chapter_table = ft.DataTable(
@@ -273,23 +467,48 @@ def main(page: ft.Page):
             return False
         return True
 
-    def apply_sort(books: list[dict]) -> list[dict]:
+    def _filtered_by_category(books: list[dict]) -> list[dict]:
+        cat = category_dropdown.value or "全部分类"
+        if cat == "全部分类":
+            return list(books)
+        return [b for b in books if cat in book_category(b)]
+
+    def _sorted(books: list[dict]) -> list[dict]:
         key = sort_dropdown.value
+        tokens = state["tokens"]
         if key == "书名":
             return sorted(books, key=lambda b: book_name(b))
         if key == "评分":
             return sorted(books, key=lambda b: book_score(b), reverse=True)
         if key == "字数":
-            return sorted(books, key=lambda b: book_words(b), reverse=True)
-        return list(books)
+            return sorted(books, key=lambda b: book_words(b) or book_chapters(b), reverse=True)
+        if key == "热度":
+            return sorted(books, key=lambda b: book_read_count(b), reverse=True)
+        # 智能推荐：相关性 → 评分 → 热度
+        scored = [(relevance(b, tokens)[0], b) for b in books]
+        scored.sort(key=lambda x: (x[0], book_score(x[1]), book_read_count(x[1])), reverse=True)
+        return [b for _, b in scored]
 
     def _book_row(b: dict, global_idx: int) -> ft.DataRow:
         bid = b.get("book_id") or ""
         name = book_name(b)
-        author = b.get("author") or "—"
+        author = book_author(b)
         score = b.get("score") or "—"
-        category = b.get("category") or b.get("pure_category_tags") or "—"
+        category = book_category(b)
+        chapters = book_chapters(b)
+        words = book_words(b)
+        word_label = fmt_words(words) if words > 0 else (f"{chapters}章" if chapters else "—")
         checked = bid in state["checked"]
+        _, reasons = relevance(b, state["tokens"])
+
+        name_cell = ft.Row(
+            controls=[
+                ft.Text(name, width=180),
+                *[ft.Text(r, size=11, color=ft.Colors.INDIGO_400) for r in reasons[:2]],
+            ],
+            spacing=6,
+            wrap=True,
+        )
 
         def on_check(e, b_id=bid):
             if e.control.value:
@@ -304,19 +523,32 @@ def main(page: ft.Page):
         return ft.DataRow(
             cells=[
                 ft.DataCell(ft.Checkbox(value=checked, on_change=on_check)),
-                ft.DataCell(ft.Text(name, width=200)),
-                ft.DataCell(ft.Text(author)),
+                ft.DataCell(name_cell),
+                ft.DataCell(ft.Text(author, width=140)),
                 ft.DataCell(ft.Text(str(score))),
-                ft.DataCell(ft.Text(fmt_words(b.get("word_number")))),
+                ft.DataCell(ft.Text(word_label)),
                 ft.DataCell(ft.Text(str(category))),
                 ft.DataCell(ft.ElevatedButton("下载", on_click=on_download, height=32)),
             ],
             on_select_changed=lambda e, bb=b: open_book(bb),
         )
 
+    def render_history():
+        history_row.controls.clear()
+        if state["history"]:
+            history_row.controls.append(ft.Text("最近搜索：", size=12, color=ft.Colors.GREY_600))
+            for kw in state["history"]:
+                history_row.controls.append(
+                    ft.TextButton(kw, on_click=lambda e, k=kw: (setattr(keyword, "value", k), do_search(None)))
+                )
+            history_row.controls.append(
+                ft.TextButton("清空", on_click=lambda e: (state["history"].clear(), save_history(), render_history(), page.update()))
+            )
+        page.update()
+
     def render_books():
-        all_books = apply_sort(state["books_all"])
-        total = len(all_books)
+        books = _sorted(_filtered_by_category(state["books_all"]))
+        total = len(books)
         pages = max(1, (total + BOOK_PAGE_SIZE - 1) // BOOK_PAGE_SIZE)
         if state["spage"] > pages:
             state["spage"] = pages
@@ -324,30 +556,28 @@ def main(page: ft.Page):
             state["spage"] = 1
         lo = (state["spage"] - 1) * BOOK_PAGE_SIZE
         hi = lo + BOOK_PAGE_SIZE
-        page_books = all_books[lo:hi]
+        page_books = books[lo:hi]
         state["books"] = page_books
         book_table.rows = [_book_row(b, lo + i) for i, b in enumerate(page_books)]
-        book_page_label.value = (
-            f"第 {state['spage']}/{pages} 页 · 共 {total} 本"
-        )
+        elapsed = f" · 用时 {state['elapsed']:.1f}s" if state["elapsed"] > 0 else ""
+        book_page_label.value = f"第 {state['spage']}/{pages} 页 · 共 {total} 本{elapsed}"
         book_prev.disabled = state["spage"] <= 1
         book_next.disabled = state["spage"] >= pages
-        # 表头全选状态：当前所有结果是否均已勾选
         select_all.value = bool(total) and all(
-            (b.get("book_id") or "") in state["checked"] for b in state["books_all"]
+            (b.get("book_id") or "") in state["checked"] for b in _filtered_by_category(state["books_all"])
         )
         batch_btn.text = f"批量下载选中（{len(state['checked'])}）"
         page.update()
 
     def goto_book_page(p: int):
-        pages = max(1, (len(state["books_all"]) + BOOK_PAGE_SIZE - 1) // BOOK_PAGE_SIZE)
+        pages = max(1, (len(_filtered_by_category(state["books_all"])) + BOOK_PAGE_SIZE - 1) // BOOK_PAGE_SIZE)
         if 1 <= p <= pages:
             state["spage"] = p
             render_books()
 
     def toggle_all(e):
         if e.control.value:
-            for b in state["books_all"]:
+            for b in _filtered_by_category(state["books_all"]):
                 bid = b.get("book_id") or ""
                 if bid:
                     state["checked"].add(bid)
@@ -363,9 +593,10 @@ def main(page: ft.Page):
             page.open(ft.SnackBar(ft.Text("请输入搜索关键词。")))
             return
         set_status("搜索中…")
-        add_log(f"搜索：{kw}（拉取全部结果，上限 {SEARCH_PAGE_CAP} 页）", "#9cdcfe")
+        add_log(f"搜索：{kw}（智能分词：{', '.join(tokenize(kw)) or '—'}）", "#9cdcfe")
 
         def worker():
+            t0 = time.time()
             try:
                 books = cli.search(kw, SEARCH_PAGE_CAP)
                 seen, dedup = set(), []
@@ -375,13 +606,35 @@ def main(page: ft.Page):
                         seen.add(bid)
                         dedup.append(b)
                 state["books_all"] = dedup
+                state["tokens"] = tokenize(kw)
                 state["checked"].clear()
                 state["book"] = {}
                 state["spage"] = 1
+                state["elapsed"] = time.time() - t0
+                push_history(kw)
+
+                # 分类下拉去重
+                cats, cseen = [], set()
+                for b in dedup:
+                    c = book_category(b)
+                    if c and c not in cseen:
+                        cseen.add(c)
+                        cats.append(c)
+                state["categories"] = cats
+                category_dropdown.options = [ft.dropdown.Option("全部分类")] + [ft.dropdown.Option(c) for c in cats]
+                category_dropdown.value = "全部分类"
+
+                render_history()
                 render_books()
-                set_status(f"找到 {len(dedup)} 本")
-                add_log(f"返回 {len(dedup)} 条结果（已去重）", "#9cdcfe")
+                if dedup:
+                    set_status(f"找到 {len(dedup)} 本")
+                    add_log(f"返回 {len(dedup)} 条结果（已去重），耗时 {state['elapsed']:.1f}s", "#9cdcfe")
+                else:
+                    set_status("无匹配结果")
+                    add_log("未找到匹配书籍，可尝试更换关键词或减少限定词。", "#f48771")
+                    page.open(ft.SnackBar(ft.Text("未找到匹配书籍，可尝试更换关键词。")))
             except Exception as e:  # noqa: BLE001
+                state["elapsed"] = time.time() - t0
                 set_status("出错")
                 add_log(f"搜索失败：{e}", "#f48771")
             finally:
@@ -409,10 +662,10 @@ def main(page: ft.Page):
                 name = book_name(info or b)
                 md = (
                     f"## 《{name}》\n\n"
-                    f"- **作者**：{info.get('author') or b.get('author') or '—'}\n"
+                    f"- **作者**：{info.get('author') or book_author(b)}\n"
                     f"- **评分**：{info.get('score') or b.get('score') or '—'}\n"
-                    f"- **分类**：{info.get('tags') or info.get('category') or b.get('category') or b.get('pure_category_tags') or '—'}\n"
-                    f"- **章节数**：{info.get('serial_count') or '—'}\n"
+                    f"- **分类**：{info.get('tags') or info.get('category') or book_category(b)}\n"
+                    f"- **章节数**：{info.get('serial_count') or book_chapters(b) or '—'}\n"
                     f"- **字数**：{fmt_words(info.get('word_number') or b.get('word_number'))}\n"
                     f"- **在读**：{info.get('sub_info') or info.get('read_cnt_text') or '—'}\n"
                     f"- **书号**：`{info.get('book_id') or book_id}`\n\n"
@@ -516,7 +769,7 @@ def main(page: ft.Page):
         if state["busy"]:
             page.open(ft.SnackBar(ft.Text("正在下载中，请稍候…")))
             return
-        cache = str(Path.cwd() / "fq_cache")
+        cache = str(cache_dir)
         state["busy"] = True
         set_status(f"下载《{b_name}》…")
         add_log(f"──── 下载：{b_name}（{book_id}） ────", "#9cdcfe")
@@ -551,7 +804,7 @@ def main(page: ft.Page):
         if not entries:
             page.open(ft.SnackBar(ft.Text("请先勾选要下载的书籍。")))
             return
-        cache = str(Path.cwd() / "fq_cache")
+        cache = str(cache_dir)
         state["busy"] = True
         set_status(f"批量下载中（{len(entries)} 本）…")
 
@@ -585,7 +838,7 @@ def main(page: ft.Page):
     # ---- 布局组装 ----
     search_bar = ft.Row(
         controls=[
-            keyword, sort_dropdown,
+            keyword, sort_dropdown, category_dropdown,
             ft.ElevatedButton("🔍 搜索", on_click=do_search),
             ft.Container(expand=True),
             status,
@@ -597,7 +850,7 @@ def main(page: ft.Page):
         content=ft.Column(
             controls=[
                 ft.Row(
-                    controls=[select_all, ft.Text("全选本页结果", size=13, color=ft.Colors.GREY_600),
+                    controls=[select_all, ft.Text("全选筛选结果", size=13, color=ft.Colors.GREY_600),
                               ft.Container(expand=True), book_prev, book_page_label, book_next],
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 ),
@@ -644,7 +897,7 @@ def main(page: ft.Page):
         margin=ft.margin.only(top=10),
     )
 
-    page.add(search_bar, body, download_panel)
+    page.add(search_bar, history_row, body, download_panel)
 
     if not cli_path:
         page.open(ft.SnackBar(ft.Text("未找到 fanqie，请先安装 CLI。")))
