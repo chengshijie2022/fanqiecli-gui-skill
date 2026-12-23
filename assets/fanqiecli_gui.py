@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-fanqiecli GUI —— 番茄小说 CLI 图形界面（Flet 版）v2.1
+fanqiecli GUI —— 番茄小说 CLI 图形界面（Flet 版）v2.3
 =====================================================
 
 代码分层（自下而上，表现层不反向依赖领域实现）：
@@ -29,7 +29,6 @@ import os
 import sys
 import json
 import re
-import base64
 import shutil
 import subprocess
 import threading
@@ -57,48 +56,29 @@ import flet as ft  # noqa: E402
 # 1. 版本 / 设计令牌 / 运行常量
 # ===========================================================================
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 
-# 配色（深空玻璃拟态，设计令牌：单一出处，界面各处只引用，不散落硬编码）
+# 配色（浅色凸起：浅灰底衬托白色浮起卡片，设计令牌单一出处）
 C = {
-    "bg": "#070B1A",            # 深空底色
-    "card": "#121A33CC",        # 半透明深蓝玻璃
-    "card_solid": "#121A33",
-    "border": "#33406B",
-    "field": "#16203C",
-    "text": "#E8ECF8",
-    "text2": "#B7C0D8",
-    "text3": "#7E89A8",
-    "brand": "#6EA8FF",         # 星空青蓝
-    "brand2": "#A78BFF",
-    "brand_soft": "#243056",
-    "ok": "#34D399",
-    "warn": "#FBBF24",
-    "bad": "#F87171",
-    "chip_bg": "#1D2745",
-    "row_sel": "#24335C",
-    "terminal": "#0B0F1E",
-    "terminal_text": "#C9D4EE",
+    "bg": "#EEF1F6",
+    "card": "#FFFFFF",
+    "card_solid": "#FFFFFF",
+    "border": "#E2E6EE",
+    "field": "#F5F7FB",
+    "text": "#1E2330",
+    "text2": "#5B6270",
+    "text3": "#9AA1B1",
+    "brand": "#4F46E5",
+    "brand2": "#7C3AED",
+    "brand_soft": "#EEF0FE",
+    "ok": "#16A34A",
+    "warn": "#B45309",
+    "bad": "#EF4444",
+    "chip_bg": "#F1F2F9",
+    "row_sel": "#EEF1FF",
+    "terminal": "#171A21",
+    "terminal_text": "#D4D4D4",
 }
-
-# 背景星云图打包路径（PyInstaller onefile 下从 _MEIPASS 读取）
-NEBULA_RESOURCE = "assets/nebula.jpg"
-
-
-def _resource_path(name: str) -> Path:
-    base = getattr(sys, "_MEIPASS", None)
-    if base:
-        return Path(base) / name
-    return Path(__file__).parent / name
-
-
-def _nebula_base64() -> str | None:
-    """读取打包的星云背景图，返回 base64；缺失时返回 None（回退纯色渐变）。"""
-    try:
-        data = _resource_path(NEBULA_RESOURCE).read_bytes()
-        return base64.b64encode(data).decode("ascii")
-    except Exception:
-        return None
 
 RADIUS = {"card": 14, "control": 10, "pill": 20}
 
@@ -464,14 +444,14 @@ def _score_chip(score: float) -> ft.Container:
     if score <= 0:
         return _pill("—", fg=C["text3"])
     if score >= 9.5:
-        return _pill(f"{score:.1f}", fg=C["warn"], bg="#3A2E12", weight=ft.FontWeight.W_700)
+        return _pill(f"{score:.1f}", fg=C["warn"], bg="#FEF3C2", weight=ft.FontWeight.W_700)
     if score >= 8.0:
         return _pill(f"{score:.1f}", fg=C["brand"], bg=C["brand_soft"], weight=ft.FontWeight.W_600)
     return _pill(f"{score:.1f}", fg=C["text2"])
 
 
-def _card(content: ft.Control, padding: int = 14, expand: bool = False) -> ft.Container:
-    """深空玻璃卡片：半透明底 + 细描边 + 柔和投影。"""
+def _card(content: ft.Control, padding: int = 14, expand: bool = False, col=None) -> ft.Container:
+    """浅色凸起卡片：白底 + 细描边 + 落地软投影。"""
     return ft.Container(
         content=content,
         bgcolor=C["card"],
@@ -479,8 +459,9 @@ def _card(content: ft.Control, padding: int = 14, expand: bool = False) -> ft.Co
         border_radius=RADIUS["card"],
         padding=padding,
         expand=expand,
+        col=col,
         shadow=ft.BoxShadow(
-            spread_radius=0, blur_radius=20, offset=ft.Offset(0, 6), color="#00000066"
+            spread_radius=0, blur_radius=18, offset=ft.Offset(0, 8), color="#1B234022"
         ),
     )
 
@@ -523,7 +504,7 @@ def main(page: ft.Page):
     page.padding = 20
     page.spacing = 14
     page.bgcolor = C["bg"]
-    page.theme_mode = ft.ThemeMode.DARK
+    page.theme_mode = ft.ThemeMode.LIGHT
     page.theme = ft.Theme(color_scheme_seed=C["brand"], font_family="Microsoft YaHei")
 
     cli_path = resolve_cli()
@@ -698,8 +679,8 @@ def main(page: ft.Page):
     def set_status(text: str, tone: str = "neutral"):
         palette = {"neutral": (C["text2"], C["chip_bg"]),
                    "busy": (C["brand"], C["brand_soft"]),
-                   "ok": (C["ok"], "#123A2E"),
-                   "bad": (C["bad"], "#3A1D24")}
+                   "ok": (C["ok"], "#DCFCE7"),
+                   "bad": (C["bad"], "#FEE2E2")}
         fg, bg = palette.get(tone, palette["neutral"])
         status_pill.content.value = text
         status_pill.content.color = fg
@@ -1155,7 +1136,8 @@ def main(page: ft.Page):
                  bgcolor=C["brand"], color=ft.Colors.WHITE,
                  style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=RADIUS["control"])),
              )],
-            spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
         padding=14,
     )
@@ -1240,23 +1222,6 @@ def main(page: ft.Page):
     chapters_body.content = _empty_state(ft.Icons.MENU_BOOK, "暂无章节目录",
                                          "从左侧选择一本书后自动加载目录")
 
-    # 背景层：创生之柱风格星云图铺满，上覆半透明深色蒙版保证可读性
-    nebula_b64 = _nebula_base64()
-    if nebula_b64:
-        bg_layer = ft.Image(
-            src_base64=nebula_b64, fit=ft.ImageFit.COVER, expand=True,
-            opacity=0.92, exclude_from_semantics=True,
-        )
-    else:
-        bg_layer = ft.Container(
-            expand=True,
-            gradient=ft.LinearGradient(
-                begin=ft.alignment.top_left, end=ft.alignment.bottom_right,
-                colors=["#0B1026", "#160F2E", "#070B1A"],
-            ),
-        )
-    overlay_layer = ft.Container(expand=True, bgcolor="#070B1AB0")
-
     foreground = ft.Column(
         controls=[brand_header, search_card,
                   ft.Row(controls=[history_row], wrap=True, spacing=8),
@@ -1264,7 +1229,7 @@ def main(page: ft.Page):
         spacing=14, expand=True,
     )
 
-    page.add(ft.Stack([bg_layer, overlay_layer, foreground], expand=True))
+    page.add(ft.Stack([foreground], expand=True))
 
     if not cli_path:
         page.open(ft.SnackBar(ft.Text("未找到 fanqie，请先安装 CLI。")))
@@ -1282,3 +1247,4 @@ def run():
 
 if __name__ == "__main__":
     run()
+
